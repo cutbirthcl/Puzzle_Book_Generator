@@ -87,28 +87,41 @@ function drawCropMarks(
   w: number,
   h: number,
   offset = 4,
-  len = 12
+  len = 10,
+  topOffset = offset,
+  topLen = len,
+  botOffset = offset,
+  botLen = len
 ) {
+  // Continuous light-gray dotted trim border around all four outer edges of the spread
+  const trimColor = rgb(0.65, 0.65, 0.65);
+  const trimDash = [2, 2];
+  pdfPage.drawLine({ start: { x, y }, end: { x: x + w, y }, thickness: 0.5, dashArray: trimDash, color: trimColor });
+  pdfPage.drawLine({ start: { x: x + w, y }, end: { x: x + w, y: y + h }, thickness: 0.5, dashArray: trimDash, color: trimColor });
+  pdfPage.drawLine({ start: { x: x + w, y: y + h }, end: { x, y: y + h }, thickness: 0.5, dashArray: trimDash, color: trimColor });
+  pdfPage.drawLine({ start: { x, y: y + h }, end: { x, y }, thickness: 0.5, dashArray: trimDash, color: trimColor });
+
+  // Subtle outer corner trim ticks
   const color = rgb(0.25, 0.25, 0.25);
   const t = 0.5;
   // Bottom-left
   pdfPage.drawLine({ start: { x: x - offset - len, y }, end: { x: x - offset, y }, thickness: t, color });
-  pdfPage.drawLine({ start: { x, y: y - offset - len }, end: { x, y: y - offset }, thickness: t, color });
+  pdfPage.drawLine({ start: { x, y: y - botOffset - botLen }, end: { x, y: y - botOffset }, thickness: t, color });
   // Bottom-right
   pdfPage.drawLine({ start: { x: x + w + offset, y }, end: { x: x + w + offset + len, y }, thickness: t, color });
-  pdfPage.drawLine({ start: { x: x + w, y: y - offset - len }, end: { x: x + w, y: y - offset }, thickness: t, color });
+  pdfPage.drawLine({ start: { x: x + w, y: y - botOffset - botLen }, end: { x: x + w, y: y - botOffset }, thickness: t, color });
   // Top-left
   pdfPage.drawLine({ start: { x: x - offset - len, y: y + h }, end: { x: x - offset, y: y + h }, thickness: t, color });
-  pdfPage.drawLine({ start: { x, y: y + h + offset }, end: { x, y: y + h + offset + len }, thickness: t, color });
+  pdfPage.drawLine({ start: { x, y: y + h + topOffset }, end: { x, y: y + h + topOffset + topLen }, thickness: t, color });
   // Top-right
   pdfPage.drawLine({ start: { x: x + w + offset, y: y + h }, end: { x: x + w + offset + len, y: y + h }, thickness: t, color });
-  pdfPage.drawLine({ start: { x: x + w, y: y + h + offset }, end: { x: x + w, y: y + h + offset + len }, thickness: t, color });
+  pdfPage.drawLine({ start: { x: x + w, y: y + h + topOffset }, end: { x: x + w, y: y + h + topOffset + topLen }, thickness: t, color });
 }
 
-function drawCenterFoldLine(pdfPage: PDFPage, x: number, y: number, h: number) {
+function drawCenterFoldLine(pdfPage: PDFPage, x: number, y: number, h: number, ext = 8) {
   pdfPage.drawLine({
-    start: { x, y: y - 10 },
-    end: { x, y: y + h + 10 },
+    start: { x, y: y - ext },
+    end: { x, y: y + h + ext },
     thickness: 0.6,
     dashArray: [4, 4],
     color: ACCENT,
@@ -175,6 +188,12 @@ function drawKakuro(
 ) {
   const n = data.size;
   const cell = size / n;
+  const clueBg = rgb(0.918, 0.918, 0.918); // #EAEAEA
+  const clueSlash = rgb(0.2, 0.2, 0.2);    // #333333
+  const clueText = rgb(0.067, 0.067, 0.067); // #111111
+  const deadBg = rgb(0.957, 0.957, 0.957); // #F4F4F4
+  const hatchColor = rgb(0.8, 0.8, 0.8);   // #CCCCCC
+  const hatchStep = 3 * Math.SQRT2;        // 3pt perpendicular spacing at 45deg
 
   for (let r = 0; r < n; r++) {
     for (let c = 0; c < n; c++) {
@@ -182,52 +201,81 @@ function drawKakuro(
       const cx = x + c * cell;
       const cy = y + size - (r + 1) * cell;
 
-      if (item.type === 'black' || item.type === 'clue') {
+      if (item.type === 'black') {
         pdfPage.drawRectangle({
           x: cx,
           y: cy,
           width: cell,
           height: cell,
-          color: rgb(0.16, 0.16, 0.15),
+          color: deadBg,
         });
-      }
-      if (item.type === 'clue') {
+        for (let k = -cell + hatchStep; k < cell - 0.1; k += hatchStep) {
+          const u0 = Math.max(0, k);
+          const u1 = Math.min(cell, cell + k);
+          if (u1 > u0 + 0.1) {
+            pdfPage.drawLine({
+              start: { x: cx + u0, y: cy + u0 - k },
+              end: { x: cx + u1, y: cy + u1 - k },
+              thickness: 0.4,
+              color: hatchColor,
+            });
+          }
+        }
+      } else if (item.type === 'clue') {
+        pdfPage.drawRectangle({
+          x: cx,
+          y: cy,
+          width: cell,
+          height: cell,
+          color: clueBg,
+        });
         pdfPage.drawLine({
           start: { x: cx, y: cy + cell },
           end: { x: cx + cell, y: cy },
-          thickness: 0.45,
-          color: rgb(0.6, 0.59, 0.56),
+          thickness: 0.6,
+          color: clueSlash,
         });
-        const fs = Math.max(5, cell * 0.28);
+        const fs = Math.max(4.8, cell * 0.29);
         if (item.acrossSum) {
-          pdfPage.drawText(String(item.acrossSum), {
-            x: cx + cell * 0.54,
-            y: cy + cell * 0.6,
+          const txt = String(item.acrossSum);
+          const tw = fonts.sansBold.widthOfTextAtSize(txt, fs);
+          pdfPage.drawText(txt, {
+            x: cx + cell - tw - cell * 0.08,
+            y: cy + cell - fs * 0.92 - cell * 0.06,
             size: fs,
-            font: fonts.mono,
-            color: WHITE_BG,
+            font: fonts.sansBold,
+            color: clueText,
           });
         }
         if (item.downSum) {
           pdfPage.drawText(String(item.downSum), {
-            x: cx + cell * 0.12,
-            y: cy + cell * 0.15,
+            x: cx + cell * 0.09,
+            y: cy + cell * 0.11,
             size: fs,
-            font: fonts.mono,
-            color: WHITE_BG,
+            font: fonts.sansBold,
+            color: clueText,
           });
         }
-      } else if (item.type === 'empty' && showSolution && item.solution) {
-        const txt = String(item.solution);
-        const fs = Math.max(6, cell * 0.52);
-        const tw = fonts.mono.widthOfTextAtSize(txt, fs);
-        pdfPage.drawText(txt, {
-          x: cx + (cell - tw) / 2,
-          y: cy + (cell - fs) * 0.38,
-          size: fs,
-          font: fonts.mono,
-          color: ACCENT,
+      } else {
+        pdfPage.drawRectangle({
+          x: cx,
+          y: cy,
+          width: cell,
+          height: cell,
+          color: WHITE_BG,
         });
+        if (showSolution && item.solution) {
+          const txt = String(item.solution);
+          const fs = Math.max(6, cell * 0.52);
+          const tw = fonts.mono.widthOfTextAtSize(txt, fs);
+          pdfPage.drawText(txt, {
+            x: cx + (cell - tw) / 2,
+            y: cy + (cell - fs) * 0.38,
+            size: fs,
+            font: fonts.mono,
+            color: ACCENT,
+          });
+        }
       }
 
       pdfPage.drawRectangle({
@@ -236,10 +284,20 @@ function drawKakuro(
         width: cell,
         height: cell,
         borderColor: INK,
-        borderWidth: 0.5,
+        borderWidth: 0.6,
       });
     }
   }
+
+  // Thicker 1.2pt outer border around the puzzle grid
+  pdfPage.drawRectangle({
+    x,
+    y,
+    width: size,
+    height: size,
+    borderColor: INK,
+    borderWidth: 1.2,
+  });
 }
 
 function drawCalcudoku(
@@ -913,8 +971,8 @@ export async function generateImposedPdfBytes(
     embeddedCoverImage = await pdfDoc.embedPng(pngBytes);
   }
 
-  const panelW = specs.widthIn * PT_PER_IN;
-  const panelH = specs.heightIn * PT_PER_IN;
+  const rawPanelW = specs.widthIn * PT_PER_IN;
+  const rawPanelH = specs.heightIn * PT_PER_IN;
 
   for (const sheet of compilation.sheets) {
     const sides = [
@@ -938,51 +996,63 @@ export async function generateImposedPdfBytes(
       );
 
       if (specs.panelsPerSheetSide === 4 && side.spreads.length > 0) {
-        // 2 spreads stacked vertically (top & bottom)
+        // 2 spreads stacked vertically with 12pt gutter so cut borders never overlap
+        const gutter = 12;
+        const maxStackH = LETTER_H - 28;
+        const fitScale = Math.min(1, (maxStackH - gutter) / Math.max(1, rawPanelH * 2));
+        const panelW = rawPanelW * fitScale;
+        const panelH = rawPanelH * fitScale;
         const spreadW = panelW * 2;
-        const totalStackH = panelH * 2;
+        const totalStackH = panelH * 2 + gutter;
         const startX = Math.max(12, (LETTER_W - spreadW) / 2);
-        const startY = Math.max(12, (LETTER_H - totalStackH) / 2);
+        const botY = Math.max(12, (LETTER_H - totalStackH) / 2);
+        const topY = botY + panelH + gutter;
 
         // Top spread
         const topSpread = side.spreads[0];
-        const topY = startY + panelH;
         drawBookletPage(pdfPage, topSpread.leftPage, startX, topY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
         drawBookletPage(pdfPage, topSpread.rightPage, startX + panelW, topY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
 
         if (specs.cropMarks) {
-          drawCropMarks(pdfPage, startX, topY, spreadW, panelH);
+          drawCropMarks(pdfPage, startX, topY, spreadW, panelH, 3.5, 9, 2.5, 8, 1.5, 3.5);
         }
         if (specs.centerFoldGuides) {
-          drawCenterFoldLine(pdfPage, startX + panelW, topY, panelH);
+          drawCenterFoldLine(pdfPage, startX + panelW, topY, panelH, 4.5);
         }
 
         // Bottom spread
         if (side.spreads[1]) {
           const botSpread = side.spreads[1];
-          drawBookletPage(pdfPage, botSpread.leftPage, startX, startY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
-          drawBookletPage(pdfPage, botSpread.rightPage, startX + panelW, startY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
+          drawBookletPage(pdfPage, botSpread.leftPage, startX, botY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
+          drawBookletPage(pdfPage, botSpread.rightPage, startX + panelW, botY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
           if (specs.cropMarks) {
-            drawCropMarks(pdfPage, startX, startY, spreadW, panelH);
+            drawCropMarks(pdfPage, startX, botY, spreadW, panelH, 3.5, 9, 1.5, 3.5, 2.5, 8);
           }
           if (specs.centerFoldGuides) {
-            drawCenterFoldLine(pdfPage, startX + panelW, startY, panelH);
+            drawCenterFoldLine(pdfPage, startX + panelW, botY, panelH, 4.5);
           }
         }
       } else if (side.spreads[0]) {
         const spread = side.spreads[0];
+        const fitScale = Math.min(
+          1,
+          (LETTER_W - 28) / Math.max(1, rawPanelW * 2),
+          (LETTER_H - 28) / Math.max(1, rawPanelH)
+        );
+        const panelW = rawPanelW * fitScale;
+        const panelH = rawPanelH * fitScale;
         const spreadW = panelW * 2;
-        const startX = Math.max(12, (LETTER_W - spreadW) / 2);
-        const startY = Math.max(12, (LETTER_H - panelH) / 2);
+        const startX = Math.max(14, (LETTER_W - spreadW) / 2);
+        const startY = Math.max(14, (LETTER_H - panelH) / 2);
 
         drawBookletPage(pdfPage, spread.leftPage, startX, startY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
         drawBookletPage(pdfPage, spread.rightPage, startX + panelW, startY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
 
         if (specs.cropMarks) {
-          drawCropMarks(pdfPage, startX, startY, spreadW, panelH);
+          drawCropMarks(pdfPage, startX, startY, spreadW, panelH, 4, 11);
         }
         if (specs.centerFoldGuides) {
-          drawCenterFoldLine(pdfPage, startX + panelW, startY, panelH);
+          drawCenterFoldLine(pdfPage, startX + panelW, startY, panelH, 8);
         }
       }
     }

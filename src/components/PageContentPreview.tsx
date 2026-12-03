@@ -59,30 +59,41 @@ function MiniKakuro({ data, solved = false }: { data: KakuroPuzzleData; solved?:
   const n = data.size;
   return (
     <div
-      className="w-full max-w-[98px] aspect-square mx-auto border border-[#1C1B18] grid bg-white/80"
+      className="w-full max-w-[98px] aspect-square mx-auto border-[1.5px] border-[#111111] grid bg-white"
       style={{ gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` }}
     >
       {data.grid.map((row, r) =>
         row.map((cell, c) => {
           if (cell.type === 'black') {
-            return <div key={`${r}-${c}`} className="bg-[#242320] border border-[#1C1B18]/40" />;
+            return (
+              <div
+                key={`${r}-${c}`}
+                className="relative bg-[#F4F4F4] border border-[#111111]/55 overflow-hidden"
+              >
+                <svg viewBox="0 0 12 12" className="absolute inset-0 w-full h-full">
+                  <line x1="0" y1="6" x2="6" y2="0" stroke="#CCCCCC" strokeWidth="0.6" />
+                  <line x1="0" y1="12" x2="12" y2="0" stroke="#CCCCCC" strokeWidth="0.6" />
+                  <line x1="6" y1="12" x2="12" y2="6" stroke="#CCCCCC" strokeWidth="0.6" />
+                </svg>
+              </div>
+            );
           }
           if (cell.type === 'clue') {
             return (
               <div
                 key={`${r}-${c}`}
-                className="relative bg-[#242320] border border-[#1C1B18]/40 text-white overflow-hidden"
+                className="relative bg-[#EAEAEA] border border-[#111111]/60 text-[#111111] overflow-hidden"
               >
                 <svg viewBox="0 0 10 10" className="absolute inset-0 w-full h-full">
-                  <line x1="0" y1="0" x2="10" y2="10" stroke="#7A766E" strokeWidth="0.6" />
+                  <line x1="0" y1="0" x2="10" y2="10" stroke="#333333" strokeWidth="0.7" />
                 </svg>
                 {cell.acrossSum && (
-                  <span className="absolute top-0 right-[1px] text-[4.5px] font-mono leading-none">
+                  <span className="absolute top-[0.5px] right-[1px] text-[4.5px] font-sans font-bold text-[#111111] leading-none">
                     {cell.acrossSum}
                   </span>
                 )}
                 {cell.downSum && (
-                  <span className="absolute bottom-0 left-[1px] text-[4.5px] font-mono leading-none">
+                  <span className="absolute bottom-[0.5px] left-[1px] text-[4.5px] font-sans font-bold text-[#111111] leading-none">
                     {cell.downSum}
                   </span>
                 )}
@@ -92,7 +103,7 @@ function MiniKakuro({ data, solved = false }: { data: KakuroPuzzleData; solved?:
           return (
             <div
               key={`${r}-${c}`}
-              className="border border-[#1C1B18]/30 flex items-center justify-center text-[5.5px] font-mono text-[#3F3F46]"
+              className="bg-white border border-[#111111]/60 flex items-center justify-center text-[5.5px] font-mono text-[#3F3F46]"
             >
               {solved ? cell.solution : ''}
             </div>

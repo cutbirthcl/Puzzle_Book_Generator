@@ -23,8 +23,11 @@ INK_MUTED = Color(0.42, 0.42, 0.42)
 INK_FAINT = Color(0.76, 0.76, 0.76)
 ACCENT = Color(0.22, 0.22, 0.22)
 WHITE_BG = Color(1.0, 1.0, 1.0)
-KAKURO_BG = Color(0.16, 0.16, 0.15)
-KAKURO_DIAG = Color(0.60, 0.59, 0.56)
+KAKURO_CLUE_BG = Color(0.918, 0.918, 0.918)  # #EAEAEA
+KAKURO_DIAG = Color(0.20, 0.20, 0.20)        # #333333
+KAKURO_DEAD_BG = Color(0.957, 0.957, 0.957)  # #F4F4F4
+KAKURO_HATCH = Color(0.80, 0.80, 0.80)       # #CCCCCC
+KAKURO_TEXT = Color(0.067, 0.067, 0.067)     # #111111
 DOT_COLOR = Color(0.76, 0.74, 0.70)
 FILLER_DOT_COLOR = Color(0.58, 0.56, 0.52)
 GRAPH_COLOR = Color(0.88, 0.87, 0.84)
@@ -514,6 +517,15 @@ def _draw_crop_marks(
     t_len = length if top_len is None else top_len
     b_len = length if bot_len is None else bot_len
 
+    # Continuous light-gray dotted trim border around all four outer edges of the spread
+    c.saveState()
+    c.setStrokeColor(Color(0.65, 0.65, 0.65))
+    c.setLineWidth(0.5)
+    c.setDash(2, 2)
+    c.rect(x, y, w, h, stroke=1, fill=0)
+    c.restoreState()
+
+    # Subtle outer corner trim ticks
     c.saveState()
     c.setStrokeColor(Color(0.25, 0.25, 0.25))
     c.setLineWidth(0.5)
@@ -596,6 +608,7 @@ def _draw_kakuro(
     n = int(data["size"])
     cell = size / n
     grid = data["grid"]
+    hatch_step = 3.0 * math.sqrt(2.0)  # 3pt perpendicular spacing at 45 degrees
 
     c.saveState()
     for r in range(n):
@@ -605,32 +618,57 @@ def _draw_kakuro(
             cy = y + size - (r + 1) * cell
             ctype = item.get("type")
 
-            if ctype in ("black", "clue"):
-                c.setFillColor(KAKURO_BG)
+            if ctype == "black":
+                c.setFillColor(KAKURO_DEAD_BG)
                 c.rect(cx, cy, cell, cell, stroke=0, fill=1)
-
-            if ctype == "clue":
+                c.setStrokeColor(KAKURO_HATCH)
+                c.setLineWidth(0.4)
+                k = -cell + hatch_step
+                while k < cell - 0.1:
+                    u0 = max(0.0, k)
+                    u1 = min(cell, cell + k)
+                    if u1 > u0 + 0.1:
+                        c.line(cx + u0, cy + u0 - k, cx + u1, cy + u1 - k)
+                    k += hatch_step
+            elif ctype == "clue":
+                c.setFillColor(KAKURO_CLUE_BG)
+                c.rect(cx, cy, cell, cell, stroke=0, fill=1)
                 c.setStrokeColor(KAKURO_DIAG)
-                c.setLineWidth(0.45)
+                c.setLineWidth(0.6)
                 c.line(cx, cy + cell, cx + cell, cy)
-                fs = max(5.0, cell * 0.28)
-                c.setFont("Courier", fs)
-                c.setFillColor(WHITE_BG)
+
+                fs = max(4.8, cell * 0.29)
+                c.setFont("Helvetica-Bold", fs)
+                c.setFillColor(KAKURO_TEXT)
                 if item.get("acrossSum"):
-                    c.drawString(cx + cell * 0.52, cy + cell * 0.58, str(item["acrossSum"]))
+                    txt = str(item["acrossSum"])
+                    tw = c.stringWidth(txt, "Helvetica-Bold", fs)
+                    c.drawString(
+                        cx + cell - tw - cell * 0.08,
+                        cy + cell - fs * 0.92 - cell * 0.06,
+                        txt,
+                    )
                 if item.get("downSum"):
-                    c.drawString(cx + cell * 0.12, cy + cell * 0.14, str(item["downSum"]))
-            elif ctype == "empty" and show_solution and item.get("solution"):
-                txt = str(item["solution"])
-                fs = max(6.0, cell * 0.52)
-                c.setFont("Courier", fs)
-                c.setFillColor(ACCENT)
-                tw = c.stringWidth(txt, "Courier", fs)
-                c.drawString(cx + (cell - tw) / 2.0, cy + (cell - fs) * 0.36, txt)
+                    c.drawString(cx + cell * 0.09, cy + cell * 0.11, str(item["downSum"]))
+            else:
+                c.setFillColor(WHITE_BG)
+                c.rect(cx, cy, cell, cell, stroke=0, fill=1)
+                if show_solution and item.get("solution"):
+                    txt = str(item["solution"])
+                    fs = max(6.0, cell * 0.52)
+                    c.setFont("Courier", fs)
+                    c.setFillColor(ACCENT)
+                    tw = c.stringWidth(txt, "Courier", fs)
+                    c.drawString(cx + (cell - tw) / 2.0, cy + (cell - fs) * 0.36, txt)
 
             c.setStrokeColor(INK)
-            c.setLineWidth(0.5)
+            c.setLineWidth(0.6)
             c.rect(cx, cy, cell, cell, stroke=1, fill=0)
+
+    # Thicker outer border around the puzzle grid
+    c.setStrokeColor(INK)
+    c.setLineWidth(1.2)
+    c.rect(x, y, size, size, stroke=1, fill=0)
     c.restoreState()
 
 
