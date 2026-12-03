@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import math
 import random
 import re
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from PIL import Image, ImageOps
+except ImportError:  # pragma: no cover - Pillow required in runtime image
+    Image = None  # type: ignore[assignment]
+    ImageOps = None  # type: ignore[assignment]
 
 from .public_domain_plates import PUBLIC_DOMAIN_PLATES
 
@@ -144,28 +152,6 @@ SEEDED_CROSSWORDS: Dict[str, List[Dict[str, Any]]] = {
         }
     ],
 }
-
-WORD_BANKS: Dict[str, List[List[str]]] = {
-    "Everyday Vocabulary": [
-        ["PAPER", "FOLIO", "PRESS", "STAMP", "INK", "BIND"],
-        ["COFFEE", "TRAIN", "STATION", "TICKET", "NOTES", "READ"],
-        ["PENCIL", "RULER", "TABLE", "CHAIR", "LAMP", "DESK"],
-    ],
-    "Sci-Fi & Fantasy": [
-        ["ORBIT", "NEBULA", "STAR", "WARP", "BEAM", "SHIP"],
-        ["DRAGON", "RUNE", "QUEST", "CASTLE", "BLADE", "MAGE"],
-        ["CYBER", "DROID", "PULSE", "NEXUS", "COMET", "VOID"],
-    ],
-    "Nature & Outdoors": [
-        ["CEDAR", "TRAIL", "RIVER", "PEAK", "MOSS", "FERN"],
-        ["ACORN", "BIRCH", "CREEK", "MEADOW", "STONE", "HAWK"],
-        ["CLOUD", "FROST", "PINE", "VALLEY", "BROOK", "LEAF"],
-    ],
-    "Custom Word List": [
-        ["PRINT", "BOOK", "FOLD", "STITCH", "GRID", "CROP"],
-    ],
-}
-
 
 # ---------- 1. PROCEDURAL SUDOKU WITH UNIQUENESS VERIFICATION ----------
 
@@ -909,13 +895,133 @@ def parse_puz_binary(data: bytes, fallback_filename: str) -> Dict[str, Any]:
     }
 
 
+_KNOWN_SVG_ENTITIES: Dict[str, str] = {
+    "ns_svg": "http://www.w3.org/2000/svg",
+    "ns_xlink": "http://www.w3.org/1999/xlink",
+    "ns_ai": "http://ns.adobe.com/AdobeIllustrator/10.0/",
+    "ns_graphs": "http://ns.adobe.com/Graphs/1.0/",
+    "ns_vars": "http://ns.adobe.com/Variables/1.0/",
+    "ns_imrep": "http://ns.adobe.com/ImageReplacement/1.0/",
+    "ns_sfw": "http://ns.adobe.com/SaveForWeb/1.0/",
+    "ns_custom": "http://ns.adobe.com/GenericCustomNamespace/1.0/",
+    "ns_flows": "http://ns.adobe.com/Flows/1.0/",
+}
+_STD_XML_ENTITIES = {"amp", "lt", "gt", "quot", "apos"}
+_RASTER_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
+_MAX_RASTER_EDGE = 1800
+
+
+def sanitize_svg_markup(svg_text: str) -> str:
+    """Strip DOCTYPE/ENTITY declarations and scripts so public-domain SVGs parse safely."""
+    cleaned = svg_text.lstrip("\ufeff \t\r\n")
+    # Replace safe Adobe/Inkscape namespace entity references before removing DTDs
+    for ent_name, ent_val in _KNOWN_SVG_ENTITIES.items():
+        cleaned = re.sub(
+            rf"&{re.escape(ent_name)};",
+            ent_val,
+            cleaned,
+        )
+
+    # Strip DOCTYPE declarations including nested [...] internal subsets
+    cleaned = re.sub(
+        r"<!DOCTYPE\b[^>]*?\[[\s\S]*?\]\s*>",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"<!DOCTYPE[\s\S]*?>", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<!ENTITY[\s\S]*?>", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<!ELEMENT[\s\S]*?>", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<!ATTLIST[\s\S]*?>", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<!NOTATION[\s\S]*?>", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r"<script\b[^>]*>[\s\S]*?</script>", "", cleaned, flags=re.IGNORECASE
+    )
+    cleaned = re.sub(r"<script\b[^>]*/>", "", cleaned, flags=re.IGNORECASE)
+
+    # Neutralize any remaining unknown custom named entities (preserving numeric & standard XML ones)
+    def _replace_entity(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name in _STD_XML_ENTITIES or name.startswith("#"):
+            return match.group(0)
+        return ""
+
+    cleaned = re.sub(r"&([A-Za-z_][A-Za-z0-9._-]*|#[0-9]+|#x[0-9A-Fa-f]+);", _replace_entity, cleaned)
+    return cleaned.strip()
+
+
+def _parse_svg_number(raw: Optional[str], default: float = 0.0) -> float:
+    if not raw:
+        return default
+    m = re.match(r"^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)", raw)
+    if not m:
+        return default
+    try:
+        return float(m.group(1))
+    except ValueError:
+        return default
+
+
+def _shape_element_to_path(elem: ET.Element, tag: str) -> Optional[str]:
+    if tag == "path":
+        d_val = (elem.attrib.get("d") or "").strip()
+        return d_val or None
+    if tag == "line":
+        x1 = _parse_svg_number(elem.attrib.get("x1"))
+        y1 = _parse_svg_number(elem.attrib.get("y1"))
+        x2 = _parse_svg_number(elem.attrib.get("x2"))
+        y2 = _parse_svg_number(elem.attrib.get("y2"))
+        return f"M {x1:g} {y1:g} L {x2:g} {y2:g}"
+    if tag == "rect":
+        x = _parse_svg_number(elem.attrib.get("x"))
+        y = _parse_svg_number(elem.attrib.get("y"))
+        w = _parse_svg_number(elem.attrib.get("width"))
+        h = _parse_svg_number(elem.attrib.get("height"))
+        if w <= 0 or h <= 0:
+            return None
+        return f"M {x:g} {y:g} H {x + w:g} V {y + h:g} H {x:g} Z"
+    if tag == "circle":
+        cx = _parse_svg_number(elem.attrib.get("cx"))
+        cy = _parse_svg_number(elem.attrib.get("cy"))
+        r = _parse_svg_number(elem.attrib.get("r"))
+        if r <= 0:
+            return None
+        return (
+            f"M {cx - r:g} {cy:g} "
+            f"A {r:g} {r:g} 0 1 0 {cx + r:g} {cy:g} "
+            f"A {r:g} {r:g} 0 1 0 {cx - r:g} {cy:g} Z"
+        )
+    if tag == "ellipse":
+        cx = _parse_svg_number(elem.attrib.get("cx"))
+        cy = _parse_svg_number(elem.attrib.get("cy"))
+        rx = _parse_svg_number(elem.attrib.get("rx"))
+        ry = _parse_svg_number(elem.attrib.get("ry"))
+        if rx <= 0 or ry <= 0:
+            return None
+        return (
+            f"M {cx - rx:g} {cy:g} "
+            f"A {rx:g} {ry:g} 0 1 0 {cx + rx:g} {cy:g} "
+            f"A {rx:g} {ry:g} 0 1 0 {cx - rx:g} {cy:g} Z"
+        )
+    if tag in ("polygon", "polyline"):
+        pts_raw = (elem.attrib.get("points") or "").strip()
+        nums = re.findall(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", pts_raw)
+        if len(nums) < 4:
+            return None
+        cmds = [f"M {nums[0]} {nums[1]}"]
+        for i in range(2, len(nums) - 1, 2):
+            cmds.append(f"L {nums[i]} {nums[i + 1]}")
+        if tag == "polygon":
+            cmds.append("Z")
+        return " ".join(cmds)
+    return None
+
+
 def parse_svg_illustration(svg_text: str, filename: str) -> Dict[str, Any]:
-    lowered = svg_text.lower()
-    if "<!doctype" in lowered or "<!entity" in lowered:
-        raise ValueError("SVG DTD/ENTITY declarations are not permitted.")
+    sanitized = sanitize_svg_markup(svg_text)
 
     try:
-        root = ET.fromstring(svg_text)
+        root = ET.fromstring(sanitized)
     except ET.ParseError as exc:
         raise ValueError(f"Invalid SVG document: {exc}") from exc
 
@@ -935,16 +1041,21 @@ def parse_svg_illustration(svg_text: str, filename: str) -> Dict[str, Any]:
                     vb_size = max(w_val, h_val)
             except ValueError:
                 pass
+    else:
+        w_attr = _parse_svg_number(root.attrib.get("width"))
+        h_attr = _parse_svg_number(root.attrib.get("height"))
+        if w_attr > 0 and h_attr > 0:
+            vb_size = max(w_attr, h_attr)
 
     paths: List[str] = []
     for elem in root.iter():
-        if elem.tag.split("}")[-1].lower() == "path":
-            d_val = (elem.attrib.get("d") or "").strip()
-            if d_val:
-                paths.append(d_val)
+        elem_tag = elem.tag.split("}")[-1].lower()
+        converted = _shape_element_to_path(elem, elem_tag)
+        if converted:
+            paths.append(converted)
 
     if not paths:
-        raise ValueError('SVG contains no <path d="..."> vector strokes for tracing.')
+        raise ValueError("SVG contains no vector strokes or shapes for tracing.")
 
     clean_title = re.sub(r"[_-]+", " ", re.sub(r"\.svg$", "", filename, flags=re.IGNORECASE)).strip()
     return {
@@ -953,6 +1064,67 @@ def parse_svg_illustration(svg_text: str, filename: str) -> Dict[str, Any]:
         "year": "Uploaded",
         "viewBoxSize": vb_size,
         "paths": paths,
+    }
+
+
+def parse_raster_illustration(raw_bytes: bytes, filename: str) -> Dict[str, Any]:
+    if Image is None or ImageOps is None:
+        raise ValueError("Pillow is not installed on the server for raster image processing.")
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as opened:
+            img = ImageOps.exif_transpose(opened)
+            img.load()
+    except Exception as exc:
+        raise ValueError(f"Invalid or corrupted image file: {exc}") from exc
+
+    w, h = img.size
+    if w <= 0 or h <= 0:
+        raise ValueError("Uploaded image has invalid dimensions.")
+
+    max_edge = max(w, h)
+    if max_edge > _MAX_RASTER_EDGE:
+        scale = _MAX_RASTER_EDGE / float(max_edge)
+        new_w = max(1, int(round(w * scale)))
+        new_h = max(1, int(round(h * scale)))
+        resampling = getattr(Image, "Resampling", Image).LANCZOS
+        img = img.resize((new_w, new_h), resampling)
+        w, h = img.size
+
+    has_alpha = (
+        img.mode in ("RGBA", "LA", "PA")
+        or (img.mode == "P" and "transparency" in img.info)
+    )
+
+    if has_alpha:
+        rgba = img.convert("RGBA")
+        r_ch, g_ch, b_ch, alpha_ch = rgba.split()
+        gray = ImageOps.autocontrast(rgba.convert("L"), cutoff=1)
+        normalized = Image.merge("RGBA", (gray, gray, gray, alpha_ch))
+    else:
+        normalized = ImageOps.autocontrast(img.convert("L"), cutoff=1)
+
+    out_buf = io.BytesIO()
+    normalized.save(out_buf, format="PNG", optimize=True)
+    b64 = base64.b64encode(out_buf.getvalue()).decode("ascii")
+    data_url = f"data:image/png;base64,{b64}"
+
+    ext_clean = re.sub(r"^\.", "", filename.rsplit(".", 1)[-1]).upper() if "." in filename else "IMAGE"
+    clean_title = re.sub(
+        r"[_-]+",
+        " ",
+        re.sub(r"\.(png|jpe?g|webp)$", "", filename, flags=re.IGNORECASE),
+    ).strip()
+
+    return {
+        "title": clean_title or "Uploaded Line Art",
+        "attribution": f"Custom {ext_clean} Tracing Image",
+        "year": "Uploaded",
+        "viewBoxSize": float(max(w, h)),
+        "paths": [],
+        "imageDataUrl": data_url,
+        "imageWidth": w,
+        "imageHeight": h,
     }
 
 
@@ -973,6 +1145,24 @@ def parse_uploaded_puzzle_bytes(raw_bytes: bytes, filename: str) -> Tuple[Dict[s
                 "sha256": sha256,
                 "summary": f"{parsed['width']}×{parsed['height']} crossword · {clue_total} clues · {parsed['title']}",
                 "crosswordData": parsed,
+            },
+            sha256,
+        )
+
+    if lower.endswith(_RASTER_EXTENSIONS):
+        ill = parse_raster_illustration(raw_bytes, filename)
+        ext = lower.rsplit(".", 1)[-1]
+        fmt = "jpg" if ext == "jpeg" else ext
+        return (
+            {
+                "filename": filename,
+                "gameType": "line-art",
+                "source": "uploaded",
+                "packOrTheme": "Uploaded SVG Plates",
+                "format": fmt,
+                "sha256": sha256,
+                "summary": f"{fmt.upper()} tracing plate · {ill['imageWidth']}×{ill['imageHeight']}px · {ill['title']}",
+                "illustrationData": ill,
             },
             sha256,
         )
@@ -999,13 +1189,9 @@ def parse_uploaded_puzzle_bytes(raw_bytes: bytes, filename: str) -> Tuple[Dict[s
         payload = json.loads(text)
         if not isinstance(payload, dict):
             raise ValueError("JSON puzzle pack must be an object.")
-        raw_gt = str(payload.get("gameType", "word-grid"))
-        game_type = raw_gt if raw_gt in ("crossword", "word-grid", "line-art") else "word-grid"
 
-        if (
-            game_type == "crossword"
-            and isinstance(payload.get("solutionGrid"), list)
-            and isinstance(payload.get("acrossClues"), list)
+        if isinstance(payload.get("solutionGrid"), list) and isinstance(
+            payload.get("acrossClues"), list
         ):
             w = int(payload.get("width", len(payload["solutionGrid"])))
             h = int(payload.get("height", len(payload["solutionGrid"])))
@@ -1023,66 +1209,45 @@ def parse_uploaded_puzzle_bytes(raw_bytes: bytes, filename: str) -> Tuple[Dict[s
                 sha256,
             )
 
-        words_raw = payload.get("words")
-        words: Optional[List[str]] = None
-        if isinstance(words_raw, list):
-            cleaned = [re.sub(r"[^A-Z]", "", str(w).upper()) for w in words_raw]
-            words = [w for w in cleaned if len(w) >= 3]
-
-        return (
-            {
-                "filename": filename,
-                "gameType": game_type,
-                "source": "uploaded",
-                "packOrTheme": str(payload.get("theme") or payload.get("pack") or "Custom Upload"),
-                "format": "json",
-                "sha256": sha256,
-                "summary": (
-                    f"JSON pack · {len(words)} custom words"
-                    if words is not None
-                    else f"JSON puzzle pack · {payload.get('title') or filename}"
-                ),
-                "customWords": words,
-                "rawNotes": text[:400],
-            },
-            sha256,
+        raise ValueError(
+            "JSON puzzle must include solutionGrid and acrossClues for a crossword."
         )
 
-    if lower.endswith(".txt"):
-        tokens = re.split(r"[\s,;]+", text)
-        words = []
-        seen = set()
-        for tok in tokens:
-            cleaned = re.sub(r"[^A-Z]", "", tok.strip().upper())
-            if 3 <= len(cleaned) <= 12 and cleaned not in seen:
-                seen.add(cleaned)
-                words.append(cleaned)
-        if not words:
-            raise ValueError("No valid words or puzzle entries found in text file.")
-
-        return (
-            {
-                "filename": filename,
-                "gameType": "word-grid",
-                "source": "uploaded",
-                "packOrTheme": "Custom Word List",
-                "format": "txt",
-                "sha256": sha256,
-                "summary": f"Custom word list · {len(words)} unique words",
-                "customWords": words,
-            },
-            sha256,
-        )
-
-    raise ValueError("Unsupported file type. Upload .puz, .svg, .json, or .txt files.")
+    raise ValueError(
+        "Unsupported file type. Upload .puz or .json crosswords, or .svg / .png / .jpg / .webp tracing plates."
+    )
 
 
-# ---------- 5. CROSSWORD, WORD GRID & LINE ART SELECTORS ----------
+# ---------- 5. CROSSWORD & LINE ART SELECTORS ----------
 
 
 def generate_crossword(
     index: int, block: Dict[str, Any], vault_items: List[Dict[str, Any]]
 ) -> Dict[str, Any]:
+    source_mode = block.get("crosswordSource", "Seeded Library")
+    pack = block.get("crosswordPack") or block.get("theme") or "Everyday"
+    vault_item_id = block.get("vaultItemId")
+
+    if vault_item_id:
+        exact = next(
+            (
+                v
+                for v in vault_items
+                if v.get("id") == vault_item_id
+                and v.get("gameType") == "crossword"
+                and v.get("crosswordData")
+            ),
+            None,
+        )
+        if exact is not None:
+            return {
+                "kind": "crossword",
+                "index": index,
+                "pack": pack,
+                "sourceLabel": f"{'Uploaded' if exact.get('source') == 'uploaded' else 'Library'} · {exact['filename']}",
+                "data": exact["crosswordData"],
+            }
+
     uploaded = [
         v for v in vault_items
         if v.get("gameType") == "crossword"
@@ -1095,9 +1260,6 @@ def generate_crossword(
         and v.get("source") == "seeded"
         and v.get("crosswordData")
     ]
-
-    source_mode = block.get("crosswordSource", "Seeded Library")
-    pack = block.get("crosswordPack", "Everyday")
 
     if source_mode == "Uploaded .puz Files" and uploaded:
         picked = uploaded[(index - 1) % len(uploaded)]
@@ -1145,65 +1307,47 @@ def generate_crossword(
     }
 
 
-def generate_word_grid(
-    index: int, block: Dict[str, Any], vault_items: List[Dict[str, Any]], seed: int
-) -> Dict[str, Any]:
-    rng = random.Random(seed + index * 2027)
-    theme = block.get("wordGridTheme", "Everyday Vocabulary")
-    difficulty = block.get("wordGridDifficulty", "Standard")
-
-    custom_words: List[str] = []
-    for item in vault_items:
-        cw = item.get("customWords")
-        if isinstance(cw, list) and cw:
-            custom_words.extend(cw)
-
-    if theme == "Custom Word List" and len(custom_words) >= 4:
-        pool = custom_words[:]
-        rng.shuffle(pool)
-        target_words = pool[:6]
-    else:
-        sets = WORD_BANKS.get(theme, WORD_BANKS["Everyday Vocabulary"])
-        target_words = sets[(index - 1) % len(sets)]
-
-    letters = list("".join(target_words))
-    if difficulty == "Timed Sprint":
-        letters.extend(["E", "A", "R", "T", "S"])
-    rng.shuffle(letters)
-    tiles = letters[:21]
-
-    grid_size = 7
-    sample_grid = [[""] * grid_size for _ in range(grid_size)]
-    w0 = target_words[0] if len(target_words) > 0 else "PRESS"
-    for c in range(min(grid_size, len(w0))):
-        sample_grid[3][c] = w0[c]
-    w1 = target_words[1] if len(target_words) > 1 else "PAPER"
-    for r in range(min(grid_size, len(w1))):
-        sample_grid[r][1] = w1[r]
-    w2 = target_words[2] if len(target_words) > 2 else "INK"
-    for r in range(min(grid_size, len(w2))):
-        if r + 1 < grid_size:
-            sample_grid[r + 1][4] = w2[r]
-
-    return {
-        "kind": "word-grid",
-        "index": index,
-        "theme": theme,
-        "difficulty": difficulty,
-        "tiles": tiles,
-        "targetWords": target_words,
-        "gridSize": grid_size,
-        "sampleSolutionGrid": sample_grid,
-    }
-
-
 def generate_line_art(
     index: int,
     theme: str,
     line_weight: str,
     tracing_style: str,
     vault_items: List[Dict[str, Any]],
+    vault_item_id: Optional[str] = None,
+    custom_title: Optional[str] = None,
 ) -> Dict[str, Any]:
+    title_override = str(custom_title).strip() if custom_title else ""
+
+    if vault_item_id:
+        exact = next(
+            (
+                v
+                for v in vault_items
+                if v.get("id") == vault_item_id
+                and v.get("gameType") == "line-art"
+                and v.get("illustrationData")
+            ),
+            None,
+        )
+        if exact is not None:
+            ill = exact["illustrationData"]
+            result: Dict[str, Any] = {
+                "kind": "line-art",
+                "index": index,
+                "theme": theme,
+                "lineWeight": line_weight,
+                "tracingLineStyle": tracing_style,
+                "title": title_override or ill["title"],
+                "attribution": ill["attribution"],
+                "viewBoxSize": ill.get("viewBoxSize", 100),
+                "paths": ill.get("paths", []),
+            }
+            if ill.get("imageDataUrl"):
+                result["imageDataUrl"] = ill["imageDataUrl"]
+                result["imageWidth"] = ill.get("imageWidth")
+                result["imageHeight"] = ill.get("imageHeight")
+            return result
+
     uploaded_plates = [
         v for v in vault_items
         if v.get("gameType") == "line-art"
@@ -1214,17 +1358,22 @@ def generate_line_art(
     if theme == "Uploaded SVG Plates" and uploaded_plates:
         picked = uploaded_plates[(index - 1) % len(uploaded_plates)]
         ill = picked["illustrationData"]
-        return {
+        result = {
             "kind": "line-art",
             "index": index,
             "theme": theme,
             "lineWeight": line_weight,
             "tracingLineStyle": tracing_style,
-            "title": ill["title"],
+            "title": title_override or ill["title"],
             "attribution": ill["attribution"],
             "viewBoxSize": ill.get("viewBoxSize", 100),
-            "paths": ill["paths"],
+            "paths": ill.get("paths", []),
         }
+        if ill.get("imageDataUrl"):
+            result["imageDataUrl"] = ill["imageDataUrl"]
+            result["imageWidth"] = ill.get("imageWidth")
+            result["imageHeight"] = ill.get("imageHeight")
+        return result
 
     themed = [p for p in PUBLIC_DOMAIN_PLATES if p["theme"] == theme]
     pool = themed if themed else PUBLIC_DOMAIN_PLATES
@@ -1236,11 +1385,44 @@ def generate_line_art(
         "theme": theme,
         "lineWeight": line_weight,
         "tracingLineStyle": tracing_style,
-        "title": plate["title"],
+        "title": title_override or plate["title"],
         "attribution": f"{plate['attribution']} · {plate['year']}",
         "viewBoxSize": plate["viewBoxSize"],
         "paths": plate["paths"],
     }
+
+
+def generate_puzzle_for_page(
+    page: Dict[str, Any],
+    sequence_index: int,
+    slot_in_page: int,
+    vault_items: List[Dict[str, Any]],
+    base_seed: int = 202611,
+) -> Dict[str, Any]:
+    page_id = str(page.get("id", "pg"))
+    page_seed = base_seed + sum(ord(ch) * 17 for ch in page_id) + slot_in_page * 1009
+    page_type = page.get("type", "sudoku")
+    difficulty = page.get("difficulty", "Medium")
+
+    if page_type == "sudoku":
+        return generate_sudoku(slot_in_page, difficulty, page_seed)
+    if page_type == "kakuro":
+        return generate_kakuro(slot_in_page, difficulty, page_seed)
+    if page_type == "calcudoku":
+        raw_size = page.get("calcudokuSize", "6x6")
+        size_num = 4 if raw_size == "4x4" else (8 if raw_size == "8x8" else 6)
+        return generate_calcudoku(slot_in_page, size_num, difficulty, page_seed)
+    if page_type == "crossword":
+        return generate_crossword(sequence_index, page, vault_items)
+    return generate_line_art(
+        sequence_index,
+        page.get("theme") or "Botanical Engravings",
+        page.get("lineWeight") or "Fine",
+        page.get("inkStyle") or "light-solid",
+        vault_items,
+        page.get("vaultItemId"),
+        page.get("customTitle"),
+    )
 
 
 def generate_puzzle_for_block(
@@ -1264,8 +1446,6 @@ def generate_puzzle_for_block(
         return generate_calcudoku(puzzle_index_in_block, size_num, difficulty, block_seed)
     if game_type == "crossword":
         return generate_crossword(puzzle_index_in_block, block, vault_items)
-    if game_type == "word-grid":
-        return generate_word_grid(puzzle_index_in_block, block, vault_items, block_seed)
     return generate_line_art(
         puzzle_index_in_block,
         block.get("lineArtTheme", "Botanical Engravings"),

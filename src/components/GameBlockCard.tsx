@@ -3,126 +3,192 @@ import {
   ArrowDown,
   ArrowUp,
   Copy,
-  Minus,
-  Plus,
+  GripVertical,
   Trash2,
 } from 'lucide-react';
-import { GAME_TYPE_META } from '../data/presets';
+import { PAGE_TYPE_META } from '../data/presets';
 import {
+  BookletPage,
   CalcudokuSize,
   CrosswordPack,
   CrosswordSource,
   DifficultyLevel,
-  GameBlock,
-  GameType,
   LineArtTheme,
   LineWeight,
-  PuzzlesPerPage,
+  PageLayout,
+  PageType,
+  PaperStyle,
   TracingLineStyle,
-  WordGridDifficulty,
-  WordGridTheme,
+  VaultItem,
 } from '../types/booklet';
 
 interface GameBlockCardProps {
-  block: GameBlock;
+  page: BookletPage;
   index: number;
-  totalBlocks: number;
+  bookletPageNumber: number;
+  totalPages: number;
+  isSelected: boolean;
+  isDragTarget: boolean;
+  vaultItems: VaultItem[];
   uploadedCrosswordCount: number;
   uploadedSvgCount: number;
-  onUpdate: (updated: GameBlock) => void;
+  onSelect: () => void;
+  onUpdate: (updated: BookletPage) => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onDuplicate: () => void;
   onRemove: () => void;
+  onDragStart: (e: React.DragEvent<HTMLDivElement>) => void;
+  onDragOver: (e: React.DragEvent<HTMLDivElement>) => void;
+  onDrop: (e: React.DragEvent<HTMLDivElement>) => void;
+  onDragEnd: () => void;
 }
 
-const GAME_TYPES: GameType[] = [
+const PAGE_TYPES: PageType[] = [
   'sudoku',
   'kakuro',
   'calcudoku',
   'crossword',
-  'word-grid',
   'line-art',
+  'note-page',
 ];
 
 const DIFFICULTIES: DifficultyLevel[] = ['Easy', 'Medium', 'Hard', 'Expert'];
 
 export const GameBlockCard: React.FC<GameBlockCardProps> = ({
-  block,
+  page,
   index,
-  totalBlocks,
+  bookletPageNumber,
+  totalPages,
+  isSelected,
+  isDragTarget,
+  vaultItems,
   uploadedCrosswordCount,
   uploadedSvgCount,
+  onSelect,
   onUpdate,
   onMoveUp,
   onMoveDown,
   onDuplicate,
   onRemove,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
 }) => {
-  const perPage =
-    block.gameType === 'sudoku' ||
-    block.gameType === 'kakuro' ||
-    block.gameType === 'calcudoku'
-      ? block.puzzlesPerPage
-      : 1;
-  const totalBlockPuzzles = block.pageCount * perPage;
-  const meta = GAME_TYPE_META[block.gameType];
+  const meta = PAGE_TYPE_META[page.type];
+  const isLogicGrid =
+    page.type === 'sudoku' ||
+    page.type === 'kakuro' ||
+    page.type === 'calcudoku';
 
-  const setPages = (next: number) => {
-    const clamped = Math.max(1, Math.min(32, next));
-    onUpdate({ ...block, pageCount: clamped });
+  const crosswordVaultOptions = vaultItems.filter(
+    (v) => v.gameType === 'crossword' && Boolean(v.crosswordData)
+  );
+  const lineArtVaultOptions = vaultItems.filter(
+    (v) => v.gameType === 'line-art' && Boolean(v.illustrationData)
+  );
+
+  const handleTypeChange = (nextType: PageType) => {
+    const nextMeta = PAGE_TYPE_META[nextType];
+    const nextTheme =
+      nextType === 'line-art'
+        ? page.type === 'line-art' && page.theme
+          ? page.theme
+          : 'Botanical Engravings'
+        : nextType === 'crossword'
+        ? page.crosswordPack ?? 'Everyday'
+        : undefined;
+
+    onUpdate({
+      ...page,
+      type: nextType,
+      layout: nextMeta.supportsStackedLayout ? page.layout : '1-per-page',
+      theme: nextTheme,
+      vaultItemId: nextType === page.type ? page.vaultItemId : undefined,
+      customTitle:
+        nextType === 'note-page'
+          ? page.customTitle?.trim() || 'Field Notes'
+          : page.type === 'note-page'
+          ? undefined
+          : page.customTitle,
+    });
   };
 
   return (
-    <div className="bg-[#111113] border border-[#27272A] p-4 space-y-3.5">
-      {/* Row Header: Order + Game Selector + Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#27272A]">
-        <div className="flex items-center gap-3 min-w-0 flex-1">
-          <span className="font-mono text-xs text-[#A1A1AA] tabular-nums shrink-0">
-            {String(index + 1).padStart(2, '0')}
+    <div
+      draggable
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onDragEnd={onDragEnd}
+      onClick={onSelect}
+      className={`bg-[#111113] border p-3.5 space-y-3 transition-colors cursor-pointer ${
+        isDragTarget
+          ? 'border-[#F43F5E] border-dashed bg-[#18181B]'
+          : isSelected
+          ? 'border-[#F43F5E] shadow-[inset_3px_0_0_0_#F43F5E]'
+          : 'border-[#27272A] hover:border-[#3F3F46]'
+      }`}
+    >
+      {/* Row Header: Drag Grip + Exact Booklet Page Badge + Type Selector + Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2.5 border-b border-[#27272A]">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <span
+            title="Drag to reorder page"
+            className="text-[#71717A] hover:text-[#E4E4E7] cursor-grab active:cursor-grabbing shrink-0"
+          >
+            <GripVertical className="w-4 h-4" />
+          </span>
+
+          <span
+            className={`px-2 py-0.5 font-mono text-[11px] font-bold uppercase tracking-[0.06em] border tabular-nums shrink-0 ${
+              isSelected
+                ? 'bg-[#F43F5E] border-[#F43F5E] text-white'
+                : 'bg-[#18181B] border-[#3F3F46] text-[#E4E4E7]'
+            }`}
+          >
+            Page {bookletPageNumber}
           </span>
 
           <select
-            aria-label={`Block ${index + 1} Game Type`}
-            value={block.gameType}
-            onChange={(e) => {
-              const nextType = e.target.value as GameType;
-              onUpdate({
-                ...block,
-                gameType: nextType,
-                puzzlesPerPage:
-                  nextType === 'sudoku' ||
-                  nextType === 'kakuro' ||
-                  nextType === 'calcudoku'
-                    ? block.puzzlesPerPage
-                    : 1,
-              });
-            }}
-            className="min-w-[205px] max-w-full px-2.5 py-1.5 text-xs font-mono font-medium bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E] cursor-pointer"
+            aria-label={`Page ${bookletPageNumber} Type`}
+            value={page.type}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => handleTypeChange(e.target.value as PageType)}
+            className="min-w-[190px] max-w-full px-2.5 py-1.5 text-xs font-mono font-medium bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E] cursor-pointer"
           >
-            {GAME_TYPES.map((gt) => (
-              <option key={gt} value={gt}>
-                {GAME_TYPE_META[gt].label}
+            {PAGE_TYPES.map((pt) => (
+              <option key={pt} value={pt}>
+                {PAGE_TYPE_META[pt].label}
               </option>
             ))}
           </select>
 
-          <span className="hidden sm:inline text-[11px] text-[#A1A1AA] font-mono uppercase tracking-[0.06em] tabular-nums whitespace-nowrap">
-            {block.pageCount} pp · {totalBlockPuzzles}{' '}
-            {block.gameType === 'line-art' ? 'drawing' : 'puzzle'}
-            {totalBlockPuzzles > 1 ? 's' : ''}
-            {meta.isProceduralOnTheFly ? ' · Auto' : ''}
+          <span className="hidden md:inline text-[11px] text-[#A1A1AA] font-mono uppercase tracking-[0.05em] truncate">
+            {page.type === 'note-page'
+              ? page.notePaperStyle
+                ? page.notePaperStyle.replace('-', ' ')
+                : 'Booklet Default'
+              : meta.supportsStackedLayout
+              ? page.layout === '2-per-page'
+                ? '2 puzzles'
+                : '1 puzzle'
+              : '1 item'}
           </span>
         </div>
 
         {/* Action controls */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div
+          className="flex items-center gap-1 shrink-0"
+          onClick={(e) => e.stopPropagation()}
+        >
           <button
             type="button"
             onClick={onMoveUp}
             disabled={index === 0}
-            title="Move block up"
-            aria-label="Move block up"
+            title="Move page earlier"
+            aria-label={`Move Page ${bookletPageNumber} up`}
             className="p-1.5 border border-[#27272A] bg-[#18181B] text-[#A1A1AA] hover:text-[#E4E4E7] hover:border-[#52525B] disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
           >
             <ArrowUp className="w-3.5 h-3.5" />
@@ -130,9 +196,9 @@ export const GameBlockCard: React.FC<GameBlockCardProps> = ({
           <button
             type="button"
             onClick={onMoveDown}
-            disabled={index === totalBlocks - 1}
-            title="Move block down"
-            aria-label="Move block down"
+            disabled={index === totalPages - 1}
+            title="Move page later"
+            aria-label={`Move Page ${bookletPageNumber} down`}
             className="p-1.5 border border-[#27272A] bg-[#18181B] text-[#A1A1AA] hover:text-[#E4E4E7] hover:border-[#52525B] disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
           >
             <ArrowDown className="w-3.5 h-3.5" />
@@ -140,8 +206,8 @@ export const GameBlockCard: React.FC<GameBlockCardProps> = ({
           <button
             type="button"
             onClick={onDuplicate}
-            title="Duplicate block"
-            aria-label="Duplicate block"
+            title="Duplicate this page"
+            aria-label={`Duplicate Page ${bookletPageNumber}`}
             className="p-1.5 border border-[#27272A] bg-[#18181B] text-[#A1A1AA] hover:text-[#E4E4E7] hover:border-[#52525B] cursor-pointer"
           >
             <Copy className="w-3.5 h-3.5" />
@@ -149,9 +215,9 @@ export const GameBlockCard: React.FC<GameBlockCardProps> = ({
           <button
             type="button"
             onClick={onRemove}
-            disabled={totalBlocks <= 1}
-            title="Remove block"
-            aria-label="Remove block"
+            disabled={totalPages <= 1}
+            title="Remove this page"
+            aria-label={`Remove Page ${bookletPageNumber}`}
             className="p-1.5 border border-[#27272A] bg-[#18181B] text-[#FB7185] hover:border-[#F43F5E] disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -159,22 +225,26 @@ export const GameBlockCard: React.FC<GameBlockCardProps> = ({
         </div>
       </div>
 
-      {/* Dynamic Controls Based on Selected Game Type */}
-      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-        {/* Procedural Logic Grid Games: Sudoku, Kakuro, Calcudoku */}
-        {(block.gameType === 'sudoku' ||
-          block.gameType === 'kakuro' ||
-          block.gameType === 'calcudoku') && (
+      {/* Per-Page Controls */}
+      <div
+        className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelect();
+        }}
+      >
+        {/* Logic Grids: Sudoku, Kakuro, Calcudoku */}
+        {isLogicGrid && (
           <>
             <div className="sm:col-span-4">
               <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
                 Difficulty
               </label>
               <select
-                value={block.difficulty}
+                value={page.difficulty}
                 onChange={(e) =>
                   onUpdate({
-                    ...block,
+                    ...page,
                     difficulty: e.target.value as DifficultyLevel,
                   })
                 }
@@ -188,35 +258,35 @@ export const GameBlockCard: React.FC<GameBlockCardProps> = ({
               </select>
             </div>
 
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-5">
               <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
-                Puzzles / Page
+                Page Layout
               </label>
               <select
-                value={block.puzzlesPerPage}
+                value={page.layout}
                 onChange={(e) =>
                   onUpdate({
-                    ...block,
-                    puzzlesPerPage: Number(e.target.value) as PuzzlesPerPage,
+                    ...page,
+                    layout: e.target.value as PageLayout,
                   })
                 }
                 className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E]"
               >
-                <option value={1}>1 / page</option>
-                <option value={2}>2 / page</option>
+                <option value="1-per-page">1 Puzzle (Large)</option>
+                <option value="2-per-page">2 Puzzles (Stacked)</option>
               </select>
             </div>
 
-            {block.gameType === 'calcudoku' && (
-              <div className="sm:col-span-2">
+            {page.type === 'calcudoku' ? (
+              <div className="sm:col-span-3">
                 <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
                   Grid Size
                 </label>
                 <select
-                  value={block.calcudokuSize}
+                  value={page.calcudokuSize ?? '6x6'}
                   onChange={(e) =>
                     onUpdate({
-                      ...block,
+                      ...page,
                       calcudokuSize: e.target.value as CalcudokuSize,
                     })
                   }
@@ -227,44 +297,63 @@ export const GameBlockCard: React.FC<GameBlockCardProps> = ({
                   <option value="8x8">8×8</option>
                 </select>
               </div>
+            ) : (
+              <div className="sm:col-span-3">
+                <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
+                  Header Label
+                </label>
+                <input
+                  type="text"
+                  maxLength={32}
+                  placeholder={meta.shortLabel}
+                  value={page.customTitle ?? ''}
+                  onChange={(e) =>
+                    onUpdate({ ...page, customTitle: e.target.value })
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#18181B] border border-[#27272A] text-[#E4E4E7] placeholder:text-[#52525B] focus:outline-none focus:border-[#F43F5E]"
+                />
+              </div>
             )}
           </>
         )}
 
         {/* Crossword (.puz) */}
-        {block.gameType === 'crossword' && (
+        {page.type === 'crossword' && (
           <>
             <div className="sm:col-span-4">
               <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
                 Puzzle Source
               </label>
               <select
-                value={block.crosswordSource}
+                value={page.crosswordSource ?? 'Seeded Library'}
                 onChange={(e) =>
                   onUpdate({
-                    ...block,
+                    ...page,
                     crosswordSource: e.target.value as CrosswordSource,
+                    vaultItemId: undefined,
                   })
                 }
                 className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E]"
               >
                 <option value="Seeded Library">Seeded Library</option>
                 <option value="Uploaded .puz Files">
-                  Uploaded .puz Files ({uploadedCrosswordCount})
+                  Uploaded .puz ({uploadedCrosswordCount})
                 </option>
               </select>
             </div>
 
-            <div className="sm:col-span-5">
+            <div className="sm:col-span-4">
               <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
                 Theme / Pack
               </label>
               <select
-                value={block.crosswordPack}
+                value={page.crosswordPack ?? 'Everyday'}
                 onChange={(e) =>
                   onUpdate({
-                    ...block,
+                    ...page,
                     crosswordPack: e.target.value as CrosswordPack,
+                    theme: e.target.value,
+                    vaultItemId: undefined,
                   })
                 }
                 className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E]"
@@ -275,97 +364,105 @@ export const GameBlockCard: React.FC<GameBlockCardProps> = ({
                 <option value="Custom Upload">Custom Upload</option>
               </select>
             </div>
-          </>
-        )}
-
-        {/* Bananagrams / Word Grid */}
-        {block.gameType === 'word-grid' && (
-          <>
-            <div className="sm:col-span-5">
-              <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
-                Word Theme
-              </label>
-              <select
-                value={block.wordGridTheme}
-                onChange={(e) =>
-                  onUpdate({
-                    ...block,
-                    wordGridTheme: e.target.value as WordGridTheme,
-                  })
-                }
-                className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E]"
-              >
-                <option value="Everyday Vocabulary">Everyday Vocabulary</option>
-                <option value="Sci-Fi & Fantasy">Sci-Fi &amp; Fantasy</option>
-                <option value="Nature & Outdoors">Nature &amp; Outdoors</option>
-                <option value="Custom Word List">Custom Word List</option>
-              </select>
-            </div>
 
             <div className="sm:col-span-4">
               <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
-                Mode
+                Specific File (Optional)
               </label>
               <select
-                value={block.wordGridDifficulty}
+                value={page.vaultItemId ?? ''}
                 onChange={(e) =>
                   onUpdate({
-                    ...block,
-                    wordGridDifficulty: e.target.value as WordGridDifficulty,
+                    ...page,
+                    vaultItemId: e.target.value || undefined,
                   })
                 }
                 className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E]"
               >
-                <option value="Standard">Standard</option>
-                <option value="Timed Sprint">Timed Sprint</option>
+                <option value="">Auto (Cycle Pack)</option>
+                {crosswordVaultOptions.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.source === 'uploaded' ? '[Upload] ' : ''}
+                    {item.filename}
+                  </option>
+                ))}
               </select>
             </div>
           </>
         )}
 
-        {/* Public Domain Ink Tracing Illustrations */}
-        {block.gameType === 'line-art' && (
+        {/* Line Art / Ink Tracing */}
+        {page.type === 'line-art' && (
           <>
             <div className="sm:col-span-4">
               <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
                 Illustration Set
               </label>
               <select
-                value={block.lineArtTheme}
+                value={(page.theme as LineArtTheme) ?? 'Botanical Engravings'}
                 onChange={(e) =>
                   onUpdate({
-                    ...block,
-                    lineArtTheme: e.target.value as LineArtTheme,
+                    ...page,
+                    theme: e.target.value,
+                    vaultItemId: undefined,
                   })
                 }
                 className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E]"
               >
                 <option value="Botanical Engravings">Botanical Engravings</option>
-                <option value="Natural History & Shells">Natural History &amp; Shells</option>
+                <option value="Natural History & Shells">
+                  Natural History &amp; Shells
+                </option>
                 <option value="Architectural Plates">Architectural Plates</option>
-                <option value="Celestial & Geometric">Celestial &amp; Geometric</option>
+                <option value="Celestial & Geometric">
+                  Celestial &amp; Geometric
+                </option>
                 <option value="Uploaded SVG Plates">
-                  Uploaded SVG Plates ({uploadedSvgCount})
+                  Uploaded Plates ({uploadedSvgCount})
                 </option>
               </select>
             </div>
 
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-4">
               <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
-                Line Style
+                Specific Plate (Optional)
               </label>
               <select
-                value={block.tracingLineStyle}
+                value={page.vaultItemId ?? ''}
                 onChange={(e) =>
                   onUpdate({
-                    ...block,
-                    tracingLineStyle: e.target.value as TracingLineStyle,
+                    ...page,
+                    vaultItemId: e.target.value || undefined,
                   })
                 }
                 className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E]"
               >
-                <option value="light-solid">Light Solid Ink</option>
-                <option value="faint-dashed">Faint Dashed Guide</option>
+                <option value="">Auto (Cycle Set)</option>
+                {lineArtVaultOptions.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.source === 'uploaded' ? '[Upload] ' : ''}
+                    {item.illustrationData?.title || item.filename}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
+                Line Style
+              </label>
+              <select
+                value={page.inkStyle ?? 'light-solid'}
+                onChange={(e) =>
+                  onUpdate({
+                    ...page,
+                    inkStyle: e.target.value as TracingLineStyle,
+                  })
+                }
+                className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E]"
+              >
+                <option value="light-solid">Light Solid</option>
+                <option value="faint-dashed">Dashed</option>
               </select>
             </div>
 
@@ -374,10 +471,10 @@ export const GameBlockCard: React.FC<GameBlockCardProps> = ({
                 Weight
               </label>
               <select
-                value={block.lineWeight}
+                value={page.lineWeight ?? 'Fine'}
                 onChange={(e) =>
                   onUpdate({
-                    ...block,
+                    ...page,
                     lineWeight: e.target.value as LineWeight,
                   })
                 }
@@ -390,50 +487,49 @@ export const GameBlockCard: React.FC<GameBlockCardProps> = ({
           </>
         )}
 
-        {/* Page Count Stepper (1 to 32) */}
-        <div
-          className={
-            block.gameType === 'calcudoku' || block.gameType === 'line-art'
-              ? 'sm:col-span-3'
-              : 'sm:col-span-3 sm:col-start-10'
-          }
-        >
-          <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
-            Pages (1–32)
-          </label>
-          <div className="flex items-center border border-[#27272A] bg-[#18181B]">
-            <button
-              type="button"
-              onClick={() => setPages(block.pageCount - 1)}
-              disabled={block.pageCount <= 1}
-              aria-label="Decrease page count"
-              className="px-2 py-1.5 text-[#A1A1AA] hover:text-[#E4E4E7] hover:bg-[#27272A] disabled:opacity-35 cursor-pointer"
-            >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-            <input
-              type="number"
-              min={1}
-              max={32}
-              value={block.pageCount}
-              onChange={(e) => {
-                const v = parseInt(e.target.value, 10);
-                if (!Number.isNaN(v)) setPages(v);
-              }}
-              aria-label="Page count"
-              className="w-full text-center text-xs font-mono tabular-nums py-1 bg-transparent text-[#E4E4E7] focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => setPages(block.pageCount + 1)}
-              disabled={block.pageCount >= 32}
-              aria-label="Increase page count"
-              className="px-2 py-1.5 text-[#A1A1AA] hover:text-[#E4E4E7] hover:bg-[#27272A] disabled:opacity-35 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
+        {/* Note / Sketch Page */}
+        {page.type === 'note-page' && (
+          <>
+            <div className="sm:col-span-5">
+              <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
+                Paper Ruling
+              </label>
+              <select
+                value={page.notePaperStyle ?? ''}
+                onChange={(e) =>
+                  onUpdate({
+                    ...page,
+                    notePaperStyle: e.target.value
+                      ? (e.target.value as PaperStyle)
+                      : undefined,
+                  })
+                }
+                className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E]"
+              >
+                <option value="">Booklet Default</option>
+                <option value="clean-white">Clean White (Blank)</option>
+                <option value="dot-grid">Dot Grid (5mm)</option>
+                <option value="graph-grid">Graph Grid (5mm)</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-7">
+              <label className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA] mb-1">
+                Page Heading
+              </label>
+              <input
+                type="text"
+                maxLength={40}
+                placeholder="Notes"
+                value={page.customTitle ?? ''}
+                onChange={(e) =>
+                  onUpdate({ ...page, customTitle: e.target.value })
+                }
+                className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#18181B] border border-[#27272A] text-[#E4E4E7] placeholder:text-[#52525B] focus:outline-none focus:border-[#F43F5E]"
+              />
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-import { GameBlock, PrintSpecs, UploadLogEntry, VaultItem } from '../types/booklet';
+import { BookletPage, PrintSpecs, UploadLogEntry, VaultItem } from '../types/booklet';
 
 export async function checkBackendHealth(timeoutMs = 2000): Promise<boolean> {
   const controller = new AbortController();
@@ -84,7 +84,7 @@ export async function resetBackendVault(): Promise<void> {
 
 export async function generateBookletPdfFromBackend(payload: {
   specs: PrintSpecs;
-  blocks: GameBlock[];
+  pages: BookletPage[];
   generationSeed: number;
   vaultItems: VaultItem[];
 }): Promise<Blob> {

@@ -1,11 +1,13 @@
-import { GAME_TYPE_META } from '../data/presets';
-import { generatePuzzleForBlock } from '../data/puzzleGenerators';
+import { normalizeLegacyBlocksToPages, PAGE_TYPE_META } from '../data/presets';
+import { generatePuzzleForPage } from '../data/puzzleGenerators';
 import {
   BookletBuildManifest,
   BookletPage,
+  CompiledBookletPage,
   GameBlock,
   ImpositionSheet,
   ImpositionSpread,
+  PageType,
   PrintSpecs,
   RenderedPuzzleItem,
   SignatureStats,
@@ -13,18 +15,19 @@ import {
 } from '../types/booklet';
 
 export interface BookletCompilation {
-  pages: BookletPage[];
+  pages: CompiledBookletPage[];
   sheets: ImpositionSheet[];
   stats: SignatureStats;
 }
 
 export function compileBooklet(
   specs: PrintSpecs,
-  queue: GameBlock[],
+  pageItems: Array<BookletPage | GameBlock>,
   vaultItems: VaultItem[],
   generationSeed = 202611
 ): BookletCompilation {
-  const puzzlePages: BookletPage[] = [];
+  const normalizedPages = normalizeLegacyBlocksToPages(pageItems);
+  const interiorPages: CompiledBookletPage[] = [];
   const allPuzzlesWithMeta: Array<{
     puzzleNumber: number;
     label: string;
@@ -32,49 +35,75 @@ export function compileBooklet(
   }> = [];
 
   let globalPuzzleNumber = 1;
+  const perTypeCounts = new Map<PageType, number>();
+  let puzzlePageCount = 0;
+  let notePageCount = 0;
 
-  for (const block of queue) {
-    const perPage =
-      block.gameType === 'sudoku' ||
-      block.gameType === 'kakuro' ||
-      block.gameType === 'calcudoku'
-        ? block.puzzlesPerPage
-        : 1;
-
-    let blockPuzzleIdx = 1;
-    for (let p = 0; p < block.pageCount; p++) {
-      const pagePuzzles: RenderedPuzzleItem[] = [];
-      for (let slot = 0; slot < perPage; slot++) {
-        const puzzle = generatePuzzleForBlock(
-          block,
-          blockPuzzleIdx,
-          vaultItems,
-          generationSeed
-        );
-        pagePuzzles.push(puzzle);
-        if (puzzle.kind !== 'line-art') {
-          allPuzzlesWithMeta.push({
-            puzzleNumber: globalPuzzleNumber,
-            label: `${GAME_TYPE_META[block.gameType].shortLabel} #${globalPuzzleNumber}`,
-            puzzle,
-          });
-        }
-        globalPuzzleNumber++;
-        blockPuzzleIdx++;
-      }
-
-      puzzlePages.push({
+  for (const page of normalizedPages) {
+    if (page.type === 'note-page') {
+      notePageCount++;
+      interiorPages.push({
         pageNumber: 0,
-        kind: 'puzzle',
-        blockId: block.id,
-        gameType: block.gameType,
-        headerLabel: GAME_TYPE_META[block.gameType].shortLabel,
-        puzzles: pagePuzzles,
+        kind: 'note-page',
+        sourcePageId: page.id,
+        pageType: 'note-page',
+        paperStyle: page.notePaperStyle ?? specs.paperStyle,
+        headerLabel: page.customTitle?.trim() || 'Notes',
       });
+      continue;
     }
+
+    puzzlePageCount++;
+    const meta = PAGE_TYPE_META[page.type];
+    const perPage =
+      meta.supportsStackedLayout && page.layout === '2-per-page' ? 2 : 1;
+
+    const pagePuzzles: RenderedPuzzleItem[] = [];
+    const startNum = globalPuzzleNumber;
+    let answerCountForPage = 0;
+
+    for (let slot = 1; slot <= perPage; slot++) {
+      const nextSeq = (perTypeCounts.get(page.type) ?? 0) + 1;
+      perTypeCounts.set(page.type, nextSeq);
+
+      const puzzle = generatePuzzleForPage(
+        page,
+        nextSeq,
+        slot,
+        vaultItems,
+        generationSeed
+      );
+      pagePuzzles.push(puzzle);
+
+      if (puzzle.kind !== 'line-art') {
+        allPuzzlesWithMeta.push({
+          puzzleNumber: globalPuzzleNumber,
+          label: `${meta.shortLabel} #${globalPuzzleNumber}`,
+          puzzle,
+        });
+        globalPuzzleNumber++;
+        answerCountForPage++;
+      }
+    }
+
+    const defaultHeader =
+      page.type === 'line-art'
+        ? meta.shortLabel
+        : answerCountForPage === 2
+        ? `${meta.shortLabel} · #${startNum}–#${startNum + 1}`
+        : `${meta.shortLabel} · #${startNum}`;
+
+    interiorPages.push({
+      pageNumber: 0,
+      kind: 'puzzle',
+      sourcePageId: page.id,
+      pageType: page.type,
+      headerLabel: page.customTitle?.trim() || defaultHeader,
+      puzzles: pagePuzzles,
+    });
   }
 
-  const answerPagesList: BookletPage[] = [];
+  const answerPagesList: CompiledBookletPage[] = [];
   if (specs.includeAnswerKey && allPuzzlesWithMeta.length > 0) {
     const answersPerPage = 4;
     for (let i = 0; i < allPuzzlesWithMeta.length; i += answersPerPage) {
@@ -90,25 +119,25 @@ export function compileBooklet(
   const coverPages = 1;
   const backCoverPages = 1;
   const rawPages =
-    coverPages + puzzlePages.length + answerPagesList.length + backCoverPages;
+    coverPages + interiorPages.length + answerPagesList.length + backCoverPages;
   const paddedTotalPages = Math.max(4, Math.ceil(rawPages / 4) * 4);
   const fillerCount = paddedTotalPages - rawPages;
 
-  const fillerPages: BookletPage[] = Array.from({ length: fillerCount }, () => ({
+  const fillerPages: CompiledBookletPage[] = Array.from({ length: fillerCount }, () => ({
     pageNumber: 0,
     kind: 'dot-grid-filler',
     headerLabel: 'Field Notes',
   }));
 
-  const rawOrderedPages: BookletPage[] = [
+  const rawOrderedPages: CompiledBookletPage[] = [
     { pageNumber: 1, kind: 'front-cover', headerLabel: specs.coverTitle },
-    ...puzzlePages,
+    ...interiorPages,
     ...answerPagesList,
     ...fillerPages,
     { pageNumber: paddedTotalPages, kind: 'back-cover', headerLabel: 'Colophon' },
   ];
 
-  const orderedPages: BookletPage[] = rawOrderedPages.map((page, idx) => ({
+  const orderedPages: CompiledBookletPage[] = rawOrderedPages.map((page, idx) => ({
     ...page,
     pageNumber: idx + 1,
   }));
@@ -165,10 +194,11 @@ export function compileBooklet(
 
   const stats: SignatureStats = {
     coverPages,
-    puzzlePages: puzzlePages.length,
+    puzzlePages: puzzlePageCount,
+    notePages: notePageCount,
     totalPuzzles:
       allPuzzlesWithMeta.length +
-      puzzlePages.filter((p) => p.gameType === 'line-art').length,
+      interiorPages.filter((p) => p.pageType === 'line-art').length,
     answerPages: answerPagesList.length,
     backCoverPages,
     rawPages,
@@ -183,7 +213,7 @@ export function compileBooklet(
 
 export function buildExportManifest(
   specs: PrintSpecs,
-  queue: GameBlock[],
+  pages: BookletPage[],
   vaultItems: VaultItem[],
   compilation: BookletCompilation,
   generationSeed: number
@@ -200,41 +230,46 @@ export function buildExportManifest(
     : specs;
 
   return {
-    schemaVersion: '1.1.0',
+    schemaVersion: '2.0.0',
     generator: 'Pocket Puzzle Press Client Imposition Engine',
     generatedAt: new Date().toISOString(),
     generationSeed,
     targetEndpoint: '/api/generate-booklet',
     printSpecs: sanitizedPrintSpecs,
     signatureStats: compilation.stats,
-    gameQueue: queue.map((b, idx) => {
-      const settings: Record<string, string | number> = {};
-      if (b.gameType === 'sudoku' || b.gameType === 'kakuro') {
-        settings.difficulty = b.difficulty;
-        settings.puzzlesPerPage = b.puzzlesPerPage;
-      } else if (b.gameType === 'calcudoku') {
-        settings.difficulty = b.difficulty;
-        settings.puzzlesPerPage = b.puzzlesPerPage;
-        settings.gridSize = b.calcudokuSize;
-      } else if (b.gameType === 'crossword') {
-        settings.source = b.crosswordSource;
-        settings.pack = b.crosswordPack;
-      } else if (b.gameType === 'word-grid') {
-        settings.theme = b.wordGridTheme;
-        settings.difficulty = b.wordGridDifficulty;
-      } else if (b.gameType === 'line-art') {
-        settings.theme = b.lineArtTheme;
-        settings.lineWeight = b.lineWeight;
-        settings.tracingLineStyle = b.tracingLineStyle;
+    pages: pages.map((p, idx) => {
+      const settings: Record<string, string | number | undefined> = {};
+      if (p.type === 'sudoku' || p.type === 'kakuro') {
+        settings.difficulty = p.difficulty;
+      } else if (p.type === 'calcudoku') {
+        settings.difficulty = p.difficulty;
+        settings.gridSize = p.calcudokuSize ?? '6x6';
+      } else if (p.type === 'crossword') {
+        settings.source = p.crosswordSource;
+        settings.pack = p.crosswordPack ?? p.theme;
+        settings.vaultItemId = p.vaultItemId;
+      } else if (p.type === 'line-art') {
+        settings.theme = p.theme;
+        settings.lineWeight = p.lineWeight;
+        settings.inkStyle = p.inkStyle;
+        settings.vaultItemId = p.vaultItemId;
+      } else if (p.type === 'note-page') {
+        settings.paperStyle = p.notePaperStyle ?? specs.paperStyle;
+        settings.customTitle = p.customTitle;
       }
+
       return {
-        order: idx + 1,
-        id: b.id,
-        gameType: b.gameType,
-        generationMode: GAME_TYPE_META[b.gameType].isProceduralOnTheFly
-          ? 'procedural-on-the-fly'
-          : 'vault-or-pack',
-        pageCount: b.pageCount,
+        pageIndex: idx,
+        bookletPageNumber: idx + 2,
+        id: p.id,
+        type: p.type,
+        generationMode:
+          p.type === 'note-page'
+            ? 'note-ruling'
+            : PAGE_TYPE_META[p.type].isProceduralOnTheFly
+            ? 'procedural-on-the-fly'
+            : 'vault-or-pack',
+        layout: p.layout,
         settings,
       };
     }),
@@ -258,3 +293,4 @@ export function buildExportManifest(
     })),
   };
 }
+

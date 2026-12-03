@@ -15,8 +15,10 @@ export type GameType =
   | 'kakuro'
   | 'calcudoku'
   | 'crossword'
-  | 'word-grid'
   | 'line-art';
+
+export type PageType = GameType | 'note-page';
+export type PageLayout = '1-per-page' | '2-per-page';
 
 export type DifficultyLevel = 'Easy' | 'Medium' | 'Hard' | 'Expert';
 export type PuzzlesPerPage = 1 | 2;
@@ -24,13 +26,6 @@ export type CalcudokuSize = '4x4' | '6x6' | '8x8';
 
 export type CrosswordSource = 'Seeded Library' | 'Uploaded .puz Files';
 export type CrosswordPack = 'Everyday' | 'Mini 5x5' | 'Cryptic/Tough' | 'Custom Upload';
-
-export type WordGridTheme =
-  | 'Everyday Vocabulary'
-  | 'Sci-Fi & Fantasy'
-  | 'Nature & Outdoors'
-  | 'Custom Word List';
-export type WordGridDifficulty = 'Standard' | 'Timed Sprint';
 
 export type LineArtTheme =
   | 'Botanical Engravings'
@@ -76,21 +71,34 @@ export interface PrintSpecs {
   includeAnswerKey: boolean;
 }
 
+export interface BookletPage {
+  id: string;
+  pageIndex: number; // 0-indexed position in interior booklet sequence
+  type: PageType;
+  difficulty: DifficultyLevel;
+  layout: PageLayout;
+  vaultItemId?: string;
+  theme?: string;
+  inkStyle?: TracingLineStyle;
+  customTitle?: string;
+  // Additional game-specific fields
+  calcudokuSize?: CalcudokuSize;
+  crosswordSource?: CrosswordSource;
+  crosswordPack?: CrosswordPack;
+  lineWeight?: LineWeight;
+  notePaperStyle?: PaperStyle; // undefined inherits booklet specs.paperStyle
+}
+
+/** Legacy grouped block shape supported for backward-compatible imports/APIs */
 export interface GameBlock {
   id: string;
   gameType: GameType;
   pageCount: number; // 1 to 32
-  // Procedural logic games (Sudoku / Kakuro / Calcudoku)
   difficulty: DifficultyLevel;
   puzzlesPerPage: PuzzlesPerPage;
   calcudokuSize: CalcudokuSize;
-  // Crossword (.puz)
   crosswordSource: CrosswordSource;
   crosswordPack: CrosswordPack;
-  // Bananagrams / Word Grid
-  wordGridTheme: WordGridTheme;
-  wordGridDifficulty: WordGridDifficulty;
-  // Public Domain Ink Tracing
   lineArtTheme: LineArtTheme;
   lineWeight: LineWeight;
   tracingLineStyle: TracingLineStyle;
@@ -113,6 +121,9 @@ export interface PublicDomainIllustrationData {
   year: string;
   viewBoxSize: number; // normalized square viewBox, e.g. 100
   paths: string[]; // SVG path d strings
+  imageDataUrl?: string; // normalized high-contrast grayscale PNG data URL for raster uploads
+  imageWidth?: number;
+  imageHeight?: number;
 }
 
 export interface VaultItem {
@@ -121,13 +132,12 @@ export interface VaultItem {
   gameType: GameType;
   source: 'seeded' | 'uploaded';
   packOrTheme: string;
-  format: 'puz' | 'json' | 'txt' | 'svg' | 'seed';
+  format: 'puz' | 'json' | 'svg' | 'png' | 'jpg' | 'webp' | 'seed';
   sha256: string;
   addedAt: string;
   summary: string;
   crosswordData?: CrosswordParsedData;
   illustrationData?: PublicDomainIllustrationData;
-  customWords?: string[];
   rawNotes?: string;
 }
 
@@ -189,17 +199,6 @@ export interface CrosswordPuzzleData {
   data: CrosswordParsedData;
 }
 
-export interface WordGridPuzzleData {
-  kind: 'word-grid';
-  index: number;
-  theme: WordGridTheme;
-  difficulty: WordGridDifficulty;
-  tiles: string[];
-  targetWords: string[];
-  gridSize: number;
-  sampleSolutionGrid: string[][];
-}
-
 export interface LineArtPuzzleData {
   kind: 'line-art';
   index: number;
@@ -210,6 +209,9 @@ export interface LineArtPuzzleData {
   attribution: string;
   viewBoxSize: number;
   paths: string[];
+  imageDataUrl?: string;
+  imageWidth?: number;
+  imageHeight?: number;
 }
 
 export type RenderedPuzzleItem =
@@ -217,21 +219,22 @@ export type RenderedPuzzleItem =
   | KakuroPuzzleData
   | CalcudokuPuzzleData
   | CrosswordPuzzleData
-  | WordGridPuzzleData
   | LineArtPuzzleData;
 
-export type BookletPageKind =
+export type CompiledPageKind =
   | 'front-cover'
   | 'puzzle'
+  | 'note-page'
   | 'answer-key'
   | 'dot-grid-filler'
   | 'back-cover';
 
-export interface BookletPage {
-  pageNumber: number; // 1-indexed
-  kind: BookletPageKind;
-  blockId?: string;
-  gameType?: GameType;
+export interface CompiledBookletPage {
+  pageNumber: number; // 1-indexed physical booklet page
+  kind: CompiledPageKind;
+  sourcePageId?: string;
+  pageType?: PageType;
+  paperStyle?: PaperStyle;
   headerLabel?: string;
   puzzles?: RenderedPuzzleItem[];
   answerEntries?: Array<{
@@ -242,8 +245,8 @@ export interface BookletPage {
 }
 
 export interface ImpositionSpread {
-  leftPage: BookletPage;
-  rightPage: BookletPage;
+  leftPage: CompiledBookletPage;
+  rightPage: CompiledBookletPage;
   label: string;
 }
 
@@ -256,6 +259,7 @@ export interface ImpositionSheet {
 export interface SignatureStats {
   coverPages: number;
   puzzlePages: number;
+  notePages: number;
   totalPuzzles: number;
   answerPages: number;
   backCoverPages: number;
@@ -274,13 +278,14 @@ export interface BookletBuildManifest {
   targetEndpoint: string;
   printSpecs: PrintSpecs;
   signatureStats: SignatureStats;
-  gameQueue: Array<{
-    order: number;
+  pages: Array<{
+    pageIndex: number;
+    bookletPageNumber: number;
     id: string;
-    gameType: GameType;
-    generationMode: 'procedural-on-the-fly' | 'vault-or-pack';
-    pageCount: number;
-    settings: Record<string, string | number>;
+    type: PageType;
+    generationMode: 'procedural-on-the-fly' | 'vault-or-pack' | 'note-ruling';
+    layout: PageLayout;
+    settings: Record<string, string | number | undefined>;
   }>;
   vaultSources: Array<{
     id: string;

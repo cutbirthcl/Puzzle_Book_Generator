@@ -1,19 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
-import { FolderOpen, Plus, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FolderOpen, Layers, Plus, RefreshCw } from 'lucide-react';
 import { BookletSpecsPanel } from './components/BookletSpecsPanel';
 import { GameBlockCard } from './components/GameBlockCard';
 import { ImpositionPreview } from './components/ImpositionPreview';
 import { PuzzleVaultDrawer } from './components/PuzzleVaultDrawer';
 import {
-  createDefaultGameBlock,
+  createDefaultBookletPage,
   DEFAULT_PRINT_SPECS,
-  GAME_TYPE_META,
-  INITIAL_GAME_QUEUE,
+  INITIAL_BOOKLET_PAGES,
+  PAGE_TYPE_META,
 } from './data/presets';
 import { buildSeededVaultItems } from './data/seededVault';
 import {
-  GameBlock,
-  GameType,
+  BookletPage,
+  PageType,
   PrintSpecs,
   UploadLogEntry,
   VaultItem,
@@ -34,17 +34,48 @@ import { parseUploadedPuzzleFile } from './utils/puzParser';
 const STORAGE_UPLOADS_KEY = 'pocket_puzzle_press_uploads_v1';
 const STORAGE_LOGS_KEY = 'pocket_puzzle_press_upload_logs_v1';
 
+const QUICK_ADD_PAGE_TYPES: PageType[] = [
+  'sudoku',
+  'kakuro',
+  'calcudoku',
+  'crossword',
+  'line-art',
+  'note-page',
+];
+
+function reindexPages(list: BookletPage[]): BookletPage[] {
+  return list.map((p, idx) =>
+    p.pageIndex === idx ? p : { ...p, pageIndex: idx }
+  );
+}
+
 export default function App() {
   const [specs, setSpecs] = useState<PrintSpecs>(DEFAULT_PRINT_SPECS);
-  const [queue, setQueue] = useState<GameBlock[]>(INITIAL_GAME_QUEUE);
-  const [newBlockType, setNewBlockType] = useState<GameType>('sudoku');
+  const [pages, setPages] = useState<BookletPage[]>(INITIAL_BOOKLET_PAGES);
+  const [selectedPageId, setSelectedPageId] = useState<string | null>(
+    INITIAL_BOOKLET_PAGES[0]?.id ?? null
+  );
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+
+  const [showBulkAdd, setShowBulkAdd] = useState(false);
+  const [bulkType, setBulkType] = useState<PageType>('sudoku');
+  const [bulkCount, setBulkCount] = useState<number>(4);
   const [generationSeed, setGenerationSeed] = useState<number>(202611);
 
   const [seededVault, setSeededVault] = useState<VaultItem[]>([]);
   const [uploadedVault, setUploadedVault] = useState<VaultItem[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_UPLOADS_KEY);
-      return raw ? (JSON.parse(raw) as VaultItem[]) : [];
+      const parsed = raw ? (JSON.parse(raw) as VaultItem[]) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter(
+            (it) =>
+              it &&
+              (it as { gameType?: string }).gameType !== 'word-grid' &&
+              !String(it.sha256 || '').startsWith('00000000')
+          )
+        : [];
     } catch {
       return [];
     }
@@ -52,11 +83,22 @@ export default function App() {
   const [uploadLogs, setUploadLogs] = useState<UploadLogEntry[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_LOGS_KEY);
-      return raw ? (JSON.parse(raw) as UploadLogEntry[]) : [];
+      const parsed = raw ? (JSON.parse(raw) as UploadLogEntry[]) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter(
+            (lg) =>
+              lg &&
+              lg.status === 'accepted' &&
+              !String(lg.sha256 || '').startsWith('00000000')
+          )
+        : [];
     } catch {
       return [];
     }
   });
+  const [uploadErrors, setUploadErrors] = useState<
+    Array<{ filename: string; reason: string }>
+  >([]);
 
   const [backendOnline, setBackendOnline] = useState(false);
   const [isVaultOpen, setIsVaultOpen] = useState(false);
@@ -77,8 +119,20 @@ export default function App() {
       try {
         const remote = await fetchBackendVault();
         if (!active) return;
-        setUploadedVault(remote.items);
-        setUploadLogs(remote.logs);
+        setUploadedVault(
+          remote.items.filter(
+            (it) =>
+              (it as { gameType?: string }).gameType !== 'word-grid' &&
+              !String(it.sha256 || '').startsWith('00000000')
+          )
+        );
+        setUploadLogs(
+          remote.logs.filter(
+            (lg) =>
+              lg.status === 'accepted' &&
+              !String(lg.sha256 || '').startsWith('00000000')
+          )
+        );
       } catch {
         // Keep current vault state if remote sync fails
       }
@@ -112,8 +166,8 @@ export default function App() {
   );
 
   const compilation = useMemo(
-    () => compileBooklet(specs, queue, vaultItems, generationSeed),
-    [specs, queue, vaultItems, generationSeed]
+    () => compileBooklet(specs, pages, vaultItems, generationSeed),
+    [specs, pages, vaultItems, generationSeed]
   );
 
   const uploadedCrosswordCount = useMemo(
@@ -143,45 +197,133 @@ export default function App() {
     const nextSeed = Math.floor(100000 + Math.random() * 899999);
     setGenerationSeed(nextSeed);
     showNotice(
-      `Created new Sudoku, Kakuro, Calcudoku & Word Grid puzzles (Variation #${nextSeed}).`
+      `Created new Sudoku, Kakuro & Calcudoku puzzles (Variation #${nextSeed}).`
     );
   };
 
-  // Queue handlers
-  const handleAddBlock = () => {
-    setQueue((prev) => [...prev, createDefaultGameBlock(newBlockType)]);
+  // Single-page queue handlers
+  const handleAddSinglePage = (type: PageType) => {
+    const newPage = createDefaultBookletPage(type, pages.length);
+    setPages((prev) => reindexPages([...prev, newPage]));
+    setSelectedPageId(newPage.id);
   };
 
-  const handleUpdateBlock = (id: string, updated: GameBlock) => {
-    setQueue((prev) => prev.map((b) => (b.id === id ? updated : b)));
+  const handleAddMultiplePages = () => {
+    const count = Math.max(1, Math.min(24, bulkCount));
+    const created: BookletPage[] = [];
+    for (let i = 0; i < count; i++) {
+      created.push(
+        createDefaultBookletPage(
+          bulkType,
+          pages.length + i,
+          `${Date.now().toString(36)}_${i}_${Math.random().toString(36).slice(2, 5)}`
+        )
+      );
+    }
+    setPages((prev) => reindexPages([...prev, ...created]));
+    if (created[0]) {
+      setSelectedPageId(created[0].id);
+    }
+    setShowBulkAdd(false);
+    showNotice(
+      `Added ${count} ${PAGE_TYPE_META[bulkType].shortLabel} page${count > 1 ? 's' : ''} to the booklet.`
+    );
   };
 
-  const handleMoveBlock = (index: number, delta: -1 | 1) => {
-    setQueue((prev) => {
+  const handleUpdatePage = (id: string, updated: BookletPage) => {
+    setPages((prev) =>
+      prev.map((p, idx) => (p.id === id ? { ...updated, pageIndex: idx } : p))
+    );
+  };
+
+  const handleMovePage = (index: number, delta: -1 | 1) => {
+    setPages((prev) => {
       const target = index + delta;
       if (target < 0 || target >= prev.length) return prev;
       const copy = [...prev];
       const [item] = copy.splice(index, 1);
       copy.splice(target, 0, item);
-      return copy;
+      return reindexPages(copy);
     });
   };
 
-  const handleDuplicateBlock = (index: number) => {
-    setQueue((prev) => {
-      const source = prev[index];
-      const clone: GameBlock = {
-        ...source,
-        id: `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      };
+  const handleReorderPage = (fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
+    setPages((prev) => {
+      if (fromIndex >= prev.length || toIndex >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIndex, 1);
+      copy.splice(toIndex, 0, moved);
+      return reindexPages(copy);
+    });
+  };
+
+  const handleDuplicatePage = (index: number) => {
+    const source = pages[index];
+    if (!source) return;
+    const clone: BookletPage = {
+      ...source,
+      id: `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    };
+    setPages((prev) => {
       const copy = [...prev];
       copy.splice(index + 1, 0, clone);
-      return copy;
+      return reindexPages(copy);
+    });
+    setSelectedPageId(clone.id);
+  };
+
+  const handleRemovePage = (id: string) => {
+    setPages((prev) => {
+      if (prev.length <= 1) return prev;
+      const idx = prev.findIndex((p) => p.id === id);
+      const next = reindexPages(prev.filter((p) => p.id !== id));
+      if (selectedPageId === id) {
+        const fallback = next[Math.min(Math.max(0, idx), next.length - 1)];
+        setSelectedPageId(fallback?.id ?? null);
+      }
+      return next;
     });
   };
 
-  const handleRemoveBlock = (id: string) => {
-    setQueue((prev) => (prev.length <= 1 ? prev : prev.filter((b) => b.id !== id)));
+  // Drag-and-drop handlers
+  const handleDragStart = (
+    e: React.DragEvent<HTMLDivElement>,
+    index: number
+  ) => {
+    setDraggedIndex(index);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(index));
+  };
+
+  const handleDragOver = (
+    e: React.DragEvent<HTMLDivElement>,
+    index: number
+  ) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (dragOverIndex !== index) {
+      setDragOverIndex(index);
+    }
+  };
+
+  const handleDrop = (
+    e: React.DragEvent<HTMLDivElement>,
+    toIndex: number
+  ) => {
+    e.preventDefault();
+    const raw = e.dataTransfer.getData('text/plain');
+    const fromIndex = draggedIndex !== null ? draggedIndex : Number(raw);
+    if (!Number.isNaN(fromIndex) && fromIndex !== toIndex) {
+      handleReorderPage(fromIndex, toIndex);
+    }
+    setDraggedIndex(null);
+    setDragOverIndex(null);
+  };
+
+  const handleDragEnd = () => {
+    setDraggedIndex(null);
+    setDragOverIndex(null);
   };
 
   // Vault upload with SHA-256 duplicate rejection (backend or local fallback)
@@ -193,27 +335,27 @@ export default function App() {
     }
 
     const newlyAccepted: VaultItem[] = [];
-    const newLogs: UploadLogEntry[] = [];
+    const acceptedLogs: UploadLogEntry[] = [];
+    const batchRejections: Array<{ filename: string; reason: string }> = [];
 
     if (backendOnline) {
       for (const file of fileArray) {
         try {
           const result = await uploadFileToBackend(file);
-          newLogs.push(result.log);
           if (result.status === 'accepted' && result.item) {
             newlyAccepted.push(result.item);
+            acceptedLogs.push(result.log);
+          } else {
+            const dupName = result.log?.duplicateOf || 'existing upload';
+            batchRejections.push({
+              filename: file.name,
+              reason: `Duplicate of ${dupName} (sha256:${shortHash(result.log?.sha256 || '')})`,
+            });
           }
         } catch (err) {
-          const message = err instanceof Error ? err.message : 'Unable to upload file';
-          newLogs.push({
-            id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            filename: file.name,
-            status: 'rejected',
-            sha256: '0000000000000000',
-            duplicateOf: `upload error (${message})`,
-            reason: message,
-            timestamp: new Date().toISOString(),
-          });
+          const message =
+            err instanceof Error ? err.message : 'Unable to upload file';
+          batchRejections.push({ filename: file.name, reason: message });
         }
       }
     } else {
@@ -222,14 +364,9 @@ export default function App() {
           const { item, sha256 } = await parseUploadedPuzzleFile(file);
           const existing = currentByHash.get(sha256);
           if (existing) {
-            newLogs.push({
-              id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            batchRejections.push({
               filename: file.name,
-              status: 'rejected',
-              sha256,
-              duplicateOf: existing.filename,
-              reason: `Matches existing content hash`,
-              timestamp: new Date().toISOString(),
+              reason: `Duplicate of ${existing.filename} (sha256:${shortHash(sha256)})`,
             });
           } else {
             const fullItem: VaultItem = {
@@ -239,7 +376,7 @@ export default function App() {
             };
             currentByHash.set(sha256, fullItem);
             newlyAccepted.push(fullItem);
-            newLogs.push({
+            acceptedLogs.push({
               id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               filename: file.name,
               status: 'accepted',
@@ -249,29 +386,36 @@ export default function App() {
             });
           }
         } catch (err) {
-          const message = err instanceof Error ? err.message : 'Unable to parse file';
-          newLogs.push({
-            id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            filename: file.name,
-            status: 'rejected',
-            sha256: '0000000000000000',
-            duplicateOf: `parse error (${message})`,
-            reason: message,
-            timestamp: new Date().toISOString(),
-          });
+          const message =
+            err instanceof Error ? err.message : 'Unable to parse file';
+          batchRejections.push({ filename: file.name, reason: message });
         }
       }
     }
 
+    setUploadErrors(batchRejections);
+
     if (newlyAccepted.length > 0) {
       setUploadedVault((prev) => [...newlyAccepted, ...prev]);
     }
-    if (newLogs.length > 0) {
-      setUploadLogs((prev) => [...newLogs, ...prev].slice(0, 25));
-      const acceptedCount = newLogs.filter((l) => l.status === 'accepted').length;
-      const rejectedCount = newLogs.length - acceptedCount;
+    if (acceptedLogs.length > 0) {
+      setUploadLogs((prev) => [...acceptedLogs, ...prev].slice(0, 25));
+    }
+
+    if (batchRejections.length > 0 && newlyAccepted.length === 0) {
+      const first = batchRejections[0];
       showNotice(
-        `Upload complete: ${acceptedCount} accepted, ${rejectedCount} rejected.`
+        batchRejections.length === 1
+          ? `Rejected ${first.filename}: ${first.reason}`
+          : `${batchRejections.length} files rejected. First: ${first.filename} (${first.reason})`
+      );
+    } else if (batchRejections.length > 0) {
+      showNotice(
+        `Upload complete: ${newlyAccepted.length} accepted, ${batchRejections.length} rejected (${batchRejections[0].reason}).`
+      );
+    } else if (newlyAccepted.length > 0) {
+      showNotice(
+        `Uploaded ${newlyAccepted.length} file${newlyAccepted.length > 1 ? 's' : ''} cleanly.`
       );
     }
   };
@@ -291,7 +435,9 @@ export default function App() {
     if (backendOnline) {
       void resetBackendVault();
     }
-    showNotice('Uploaded files cleared; built-in drawings & puzzle packs restored.');
+    showNotice(
+      'Uploaded files cleared; built-in drawings & puzzle packs restored.'
+    );
   };
 
   // Exports (Backend ReportLab when online, seamless client pdf-lib fallback when offline)
@@ -309,7 +455,7 @@ export default function App() {
         try {
           blob = await generateBookletPdfFromBackend({
             specs,
-            blocks: queue,
+            pages,
             generationSeed,
             vaultItems,
           });
@@ -345,7 +491,7 @@ export default function App() {
   const handleDownloadManifest = () => {
     const manifest = buildExportManifest(
       specs,
-      queue,
+      pages,
       vaultItems,
       compilation,
       generationSeed
@@ -441,11 +587,11 @@ export default function App() {
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* LEFT COLUMN (60% -> 7/12): Format Specs, Game Queue, Source Vault */}
+          {/* LEFT COLUMN (60% -> 7/12): Format Specs, Page-by-Page Puzzle Layout, Source Vault */}
           <div className="lg:col-span-7 space-y-6">
             <BookletSpecsPanel specs={specs} onChange={setSpecs} />
 
-            {/* Puzzle Layout */}
+            {/* Page-by-Page Puzzle Layout */}
             <section
               id="game-queue"
               className="bg-[#18181B] border border-[#27272A] p-6 space-y-5"
@@ -453,13 +599,14 @@ export default function App() {
               <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#27272A] pb-4">
                 <div>
                   <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#A1A1AA]">
-                    02. Pages &amp; Games
+                    02. Interior Page Sequence
                   </div>
                   <h2 className="font-display text-2xl font-bold tracking-tight text-[#E4E4E7] mt-1">
                     Puzzle Layout
                   </h2>
                   <p className="text-xs text-[#A1A1AA] mt-1">
-                    Sudoku, Kakuro &amp; Calcudoku generate automatically · Variation{' '}
+                    Each card is 1 exact interior page (Front Cover is Page 1).
+                    Click or drag pages to reorder · Variation{' '}
                     <span className="font-mono text-[#E4E4E7] tabular-nums">
                       #{generationSeed}
                     </span>
@@ -467,8 +614,9 @@ export default function App() {
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="font-mono text-xs text-[#A1A1AA] tabular-nums">
-                    {queue.length} section{queue.length !== 1 ? 's' : ''} ·{' '}
-                    {compilation.stats.puzzlePages} puzzle pages
+                    {pages.length} interior page{pages.length !== 1 ? 's' : ''} ·{' '}
+                    {compilation.stats.totalPuzzles} puzzle
+                    {compilation.stats.totalPuzzles !== 1 ? 's' : ''}
                   </span>
                   <button
                     type="button"
@@ -481,48 +629,105 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="space-y-3">
-                {queue.map((block, idx) => (
-                  <GameBlockCard
-                    key={block.id}
-                    block={block}
-                    index={idx}
-                    totalBlocks={queue.length}
-                    uploadedCrosswordCount={uploadedCrosswordCount}
-                    uploadedSvgCount={uploadedSvgCount}
-                    onUpdate={(updated) => handleUpdateBlock(block.id, updated)}
-                    onMoveUp={() => handleMoveBlock(idx, -1)}
-                    onMoveDown={() => handleMoveBlock(idx, 1)}
-                    onDuplicate={() => handleDuplicateBlock(idx)}
-                    onRemove={() => handleRemoveBlock(block.id)}
-                  />
-                ))}
-              </div>
-
-              {/* Add Section Toolbar */}
-              <div className="pt-3 border-t border-[#27272A] flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 flex-1 min-w-[240px]">
-                  <select
-                    aria-label="Add Puzzle Section Type"
-                    value={newBlockType}
-                    onChange={(e) => setNewBlockType(e.target.value as GameType)}
-                    className="flex-1 max-w-xs px-3 py-2 text-xs font-mono bg-[#111113] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E]"
-                  >
-                    {(Object.keys(GAME_TYPE_META) as GameType[]).map((gt) => (
-                      <option key={gt} value={gt}>
-                        {GAME_TYPE_META[gt].label} — {GAME_TYPE_META[gt].subtitle}
-                      </option>
-                    ))}
-                  </select>
+              {/* Single-Page Quick-Add Toolbar + Compact Add Multiple */}
+              <div className="bg-[#111113] border border-[#27272A] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#A1A1AA]">
+                    Append Single Page
+                  </span>
                   <button
                     type="button"
-                    onClick={handleAddBlock}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-mono font-bold uppercase tracking-[0.04em] bg-[#F43F5E] text-white hover:bg-[#E11D48] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    onClick={() => setShowBulkAdd((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono border border-[#27272A] bg-[#18181B] text-[#A1A1AA] hover:text-[#E4E4E7] hover:border-[#52525B] cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Section</span>
+                    <Layers className="w-3 h-3 text-[#F43F5E]" />
+                    <span>{showBulkAdd ? 'Close Bulk Add' : 'Add Multiple...'}</span>
                   </button>
                 </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_ADD_PAGE_TYPES.map((pt) => (
+                    <button
+                      key={pt}
+                      type="button"
+                      onClick={() => handleAddSinglePage(pt)}
+                      className="px-2.5 py-1.5 text-xs font-mono font-medium bg-[#18181B] border border-[#27272A] text-[#E4E4E7] hover:border-[#F43F5E] hover:bg-[#27272A] transition-colors cursor-pointer"
+                    >
+                      {PAGE_TYPE_META[pt].quickAddLabel}
+                    </button>
+                  ))}
+                </div>
+
+                {showBulkAdd && (
+                  <div className="pt-2.5 border-t border-[#27272A] flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Bulk add page type"
+                      value={bulkType}
+                      onChange={(e) => setBulkType(e.target.value as PageType)}
+                      className="flex-1 min-w-[180px] px-2.5 py-1.5 text-xs font-mono bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E]"
+                    >
+                      {QUICK_ADD_PAGE_TYPES.map((pt) => (
+                        <option key={pt} value={pt}>
+                          {PAGE_TYPE_META[pt].label}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="font-mono text-[11px] text-[#A1A1AA] flex items-center gap-1.5">
+                      <span>Count</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={24}
+                        value={bulkCount}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          if (!Number.isNaN(v)) {
+                            setBulkCount(Math.max(1, Math.min(24, v)));
+                          }
+                        }}
+                        className="w-14 px-2 py-1 text-xs font-mono text-center bg-[#18181B] border border-[#27272A] text-[#E4E4E7] focus:outline-none focus:border-[#F43F5E] tabular-nums"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleAddMultiplePages}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-mono font-bold uppercase tracking-[0.04em] bg-[#F43F5E] text-white hover:bg-[#E11D48] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Insert {bulkCount} Pages</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Ordered Interior Page List */}
+              <div className="space-y-2.5">
+                {pages.map((page, idx) => (
+                  <GameBlockCard
+                    key={page.id}
+                    page={page}
+                    index={idx}
+                    bookletPageNumber={idx + 2}
+                    totalPages={pages.length}
+                    isSelected={selectedPageId === page.id}
+                    isDragTarget={
+                      dragOverIndex === idx && draggedIndex !== idx
+                    }
+                    vaultItems={vaultItems}
+                    uploadedCrosswordCount={uploadedCrosswordCount}
+                    uploadedSvgCount={uploadedSvgCount}
+                    onSelect={() => setSelectedPageId(page.id)}
+                    onUpdate={(updated) => handleUpdatePage(page.id, updated)}
+                    onMoveUp={() => handleMovePage(idx, -1)}
+                    onMoveDown={() => handleMovePage(idx, 1)}
+                    onDuplicate={() => handleDuplicatePage(idx)}
+                    onRemove={() => handleRemovePage(page.id)}
+                    onDragStart={(e) => handleDragStart(e, idx)}
+                    onDragOver={(e) => handleDragOver(e, idx)}
+                    onDrop={(e) => handleDrop(e, idx)}
+                    onDragEnd={handleDragEnd}
+                  />
+                ))}
               </div>
             </section>
 
@@ -542,7 +747,7 @@ export default function App() {
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">
-                      {uploadedVault.length} uploaded files (.puz / .svg / .txt)
+                      {uploadedVault.length} uploaded files (.puz / .svg / .png / .jpg)
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>Duplicate check enabled</span>
@@ -569,7 +774,9 @@ export default function App() {
                     —{' '}
                     {uploadLogs[0].status === 'accepted'
                       ? 'Accepted (Unique)'
-                      : `Rejected (Duplicate of ${uploadLogs[0].duplicateOf})`}
+                      : uploadLogs[0].duplicateOf
+                      ? `Skipped Duplicate (${uploadLogs[0].duplicateOf})`
+                      : `Rejected (${uploadLogs[0].reason})`}
                   </span>
                   <span className="font-mono text-[11px] shrink-0 ml-3">
                     {shortHash(uploadLogs[0].sha256)}
@@ -584,6 +791,8 @@ export default function App() {
             <ImpositionPreview
               specs={specs}
               compilation={compilation}
+              selectedPageId={selectedPageId}
+              onSelectPageId={setSelectedPageId}
               isExportingPdf={isExportingPdf}
               onDownloadPdf={() => void handleDownloadPdf()}
               onDownloadManifest={handleDownloadManifest}
@@ -604,6 +813,8 @@ export default function App() {
         onClose={() => setIsVaultOpen(false)}
         vaultItems={vaultItems}
         uploadLogs={uploadLogs}
+        uploadErrors={uploadErrors}
+        onDismissUploadErrors={() => setUploadErrors([])}
         onUploadFiles={handleUploadFiles}
         onDeleteUploadedItem={handleDeleteUploadedItem}
         onResetVault={handleResetVault}

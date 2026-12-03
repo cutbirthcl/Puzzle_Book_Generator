@@ -16,18 +16,22 @@ interface PuzzleVaultDrawerProps {
   onClose: () => void;
   vaultItems: VaultItem[];
   uploadLogs: UploadLogEntry[];
+  uploadErrors: Array<{ filename: string; reason: string }>;
+  onDismissUploadErrors: () => void;
   onUploadFiles: (files: FileList | File[]) => Promise<void>;
   onDeleteUploadedItem: (id: string) => void;
   onResetVault: () => void;
 }
 
-const VAULT_GAME_TYPES: GameType[] = ['crossword', 'word-grid', 'line-art'];
+const VAULT_GAME_TYPES: GameType[] = ['crossword', 'line-art'];
 
 export const PuzzleVaultDrawer: React.FC<PuzzleVaultDrawerProps> = ({
   isOpen,
   onClose,
   vaultItems,
   uploadLogs,
+  uploadErrors,
+  onDismissUploadErrors,
   onUploadFiles,
   onDeleteUploadedItem,
   onResetVault,
@@ -89,7 +93,7 @@ export const PuzzleVaultDrawer: React.FC<PuzzleVaultDrawerProps> = ({
               Puzzle Library &amp; Uploads
             </h2>
             <p className="text-xs text-[#A1A1AA] mt-0.5">
-              Sudoku, Kakuro &amp; Calcudoku generate automatically · Store .puz crosswords, word lists &amp; SVG drawings
+              Sudoku, Kakuro &amp; Calcudoku generate automatically · Store .puz/.json crosswords, SVG &amp; raster tracing plates
             </p>
           </div>
           <button
@@ -126,19 +130,22 @@ export const PuzzleVaultDrawer: React.FC<PuzzleVaultDrawerProps> = ({
               <div className="space-y-1">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[#E4E4E7]">
                   <FileUp className="w-4 h-4 text-[#F43F5E]" />
-                  <span>Upload .puz Crosswords, .svg Drawings, or Word Lists</span>
+                  <span>Upload .puz Crosswords &amp; Line-Art Tracing Plates</span>
                 </div>
                 <p className="text-xs text-[#A1A1AA]">
-                  Drop Across Lite <code className="font-mono text-[#E4E4E7]">.puz</code> files,{' '}
-                  <code className="font-mono text-[#E4E4E7]">.svg</code> line drawings for tracing, or{' '}
-                  <code className="font-mono text-[#E4E4E7]">.json</code> / <code className="font-mono text-[#E4E4E7]">.txt</code> word lists. Duplicate files are skipped automatically.
+                  Drop <code className="font-mono text-[#E4E4E7]">.puz</code> or{' '}
+                  <code className="font-mono text-[#E4E4E7]">.json</code> crosswords, or{' '}
+                  <code className="font-mono text-[#E4E4E7]">.svg</code>,{' '}
+                  <code className="font-mono text-[#E4E4E7]">.png</code>,{' '}
+                  <code className="font-mono text-[#E4E4E7]">.jpg</code>,{' '}
+                  <code className="font-mono text-[#E4E4E7]">.webp</code> tracing plates (up to 50 MB).
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".puz,.svg,.json,.txt"
+                  accept=".puz,.svg,.png,.jpg,.jpeg,.webp,.json"
                   multiple
                   onChange={(e) => void handleFiles(e.target.files)}
                   className="hidden"
@@ -149,7 +156,7 @@ export const PuzzleVaultDrawer: React.FC<PuzzleVaultDrawerProps> = ({
                   onClick={() => fileInputRef.current?.click()}
                   className="px-3.5 py-2 text-xs font-mono font-bold bg-[#F43F5E] text-white hover:bg-[#E11D48] cursor-pointer whitespace-nowrap"
                 >
-                  {isProcessing ? 'Checking...' : 'Choose Files'}
+                  {isProcessing ? 'Processing...' : 'Choose Files'}
                 </button>
                 <button
                   type="button"
@@ -161,6 +168,33 @@ export const PuzzleVaultDrawer: React.FC<PuzzleVaultDrawerProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Rejection / Validation Error Banner */}
+          {uploadErrors.length > 0 && (
+            <div className="border border-[#F43F5E]/60 bg-[#F43F5E]/10 px-4 py-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-mono font-bold text-[#FB7185]">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  <span>Upload Rejected</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onDismissUploadErrors}
+                  aria-label="Dismiss upload errors"
+                  className="text-[#FB7185] hover:text-white p-0.5 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <ul className="space-y-1 text-xs text-[#FECDD3]">
+                {uploadErrors.map((err, idx) => (
+                  <li key={`${err.filename}-${idx}`} className="font-mono break-words">
+                    <span className="font-semibold">{err.filename}:</span> {err.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {/* Upload Verification Log */}
           {uploadLogs.length > 0 && (
@@ -193,7 +227,9 @@ export const PuzzleVaultDrawer: React.FC<PuzzleVaultDrawerProps> = ({
                         >
                           {entry.status === 'accepted'
                             ? `Accepted (Unique) · ${entry.reason}`
-                            : `Rejected (Duplicate of ${entry.duplicateOf})`}
+                            : entry.duplicateOf
+                              ? `Skipped Duplicate (matches ${entry.duplicateOf})`
+                              : `Rejected · ${entry.reason}`}
                         </div>
                       </div>
                     </div>
@@ -258,21 +294,29 @@ export const PuzzleVaultDrawer: React.FC<PuzzleVaultDrawerProps> = ({
                 >
                   <div className="flex items-start gap-3 min-w-0">
                     {item.illustrationData && (
-                      <div className="w-10 h-10 shrink-0 border border-[#3F3F46] bg-white p-1 flex items-center justify-center">
-                        <svg
-                          viewBox={`0 0 ${item.illustrationData.viewBoxSize} ${item.illustrationData.viewBoxSize}`}
-                          className="w-full h-full"
-                        >
-                          {item.illustrationData.paths.map((d, i) => (
-                            <path
-                              key={i}
-                              d={d}
-                              fill="none"
-                              stroke="#71717A"
-                              strokeWidth={item.illustrationData!.viewBoxSize * 0.015}
-                            />
-                          ))}
-                        </svg>
+                      <div className="w-10 h-10 shrink-0 border border-[#3F3F46] bg-white p-1 flex items-center justify-center overflow-hidden">
+                        {item.illustrationData.imageDataUrl ? (
+                          <img
+                            src={item.illustrationData.imageDataUrl}
+                            alt={item.filename}
+                            className="w-full h-full object-contain"
+                          />
+                        ) : (
+                          <svg
+                            viewBox={`0 0 ${item.illustrationData.viewBoxSize} ${item.illustrationData.viewBoxSize}`}
+                            className="w-full h-full"
+                          >
+                            {item.illustrationData.paths.map((d, i) => (
+                              <path
+                                key={i}
+                                d={d}
+                                fill="none"
+                                stroke="#71717A"
+                                strokeWidth={item.illustrationData!.viewBoxSize * 0.015}
+                              />
+                            ))}
+                          </svg>
+                        )}
                       </div>
                     )}
 

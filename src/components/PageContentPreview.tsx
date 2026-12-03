@@ -1,7 +1,7 @@
 import React from 'react';
 import {
-  BookletPage,
   CalcudokuPuzzleData,
+  CompiledBookletPage,
   CrosswordPuzzleData,
   KakuroPuzzleData,
   LineArtPuzzleData,
@@ -10,13 +10,14 @@ import {
   RenderedPuzzleItem,
   SignatureStats,
   SudokuPuzzleData,
-  WordGridPuzzleData,
 } from '../types/booklet';
 
 interface PageContentPreviewProps {
-  page: BookletPage;
+  page: CompiledBookletPage;
   specs: PrintSpecs;
   stats: SignatureStats;
+  highlighted?: boolean;
+  onSelectPage?: (sourcePageId: string) => void;
 }
 
 function getPaperClass(style: PaperStyle): string {
@@ -222,50 +223,6 @@ function MiniCrossword({ data, solved = false }: { data: CrosswordPuzzleData; so
   );
 }
 
-function MiniWordGrid({ data, solved = false }: { data: WordGridPuzzleData; solved?: boolean }) {
-  if (solved) {
-    return (
-      <div
-        className="w-full max-w-[78px] aspect-square mx-auto grid"
-        style={{ gridTemplateColumns: `repeat(${data.gridSize}, minmax(0, 1fr))` }}
-      >
-        {data.sampleSolutionGrid.map((row, r) =>
-          row.map((ch, c) => (
-            <div
-              key={`${r}-${c}`}
-              className={`flex items-center justify-center text-[5px] font-mono ${
-                ch ? 'border border-[#1C1B18] bg-white text-[#3F3F46]' : ''
-              }`}
-            >
-              {ch}
-            </div>
-          ))
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="w-full flex flex-col items-center gap-1.5">
-      <div className="grid grid-cols-7 gap-[2px] w-full max-w-[116px]">
-        {data.tiles.slice(0, 21).map((ch, i) => (
-          <div
-            key={i}
-            className="aspect-square border border-[#1C1B18]/70 bg-white flex items-center justify-center text-[5.5px] font-mono font-semibold"
-          >
-            {ch}
-          </div>
-        ))}
-      </div>
-      <div className="w-full max-w-[96px] aspect-[4/3] grid grid-cols-8 grid-rows-6 border border-[#1C1B18]/25">
-        {Array.from({ length: 48 }).map((_, idx) => (
-          <div key={idx} className="border border-[#1C1B18]/10" />
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function MiniLineArt({ data }: { data: LineArtPuzzleData }) {
   const vb = data.viewBoxSize || 100;
   const strokeWidth = data.lineWeight === 'Medium' ? vb * 0.011 : vb * 0.0065;
@@ -273,24 +230,34 @@ function MiniLineArt({ data }: { data: LineArtPuzzleData }) {
 
   return (
     <div className="w-full flex flex-col items-center gap-1">
-      <svg
-        viewBox={`0 0 ${vb} ${vb}`}
-        className="w-full max-w-[104px] aspect-square mx-auto"
-      >
-        {data.paths.map((d, idx) => (
-          <path
-            key={idx}
-            d={d}
-            fill="none"
-            stroke="#9B958C"
-            strokeOpacity={0.62}
-            strokeWidth={strokeWidth}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeDasharray={isDashed ? `${vb * 0.025} ${vb * 0.02}` : undefined}
-          />
-        ))}
-      </svg>
+      {data.imageDataUrl ? (
+        <img
+          src={data.imageDataUrl}
+          alt={data.title}
+          className={`w-full max-w-[104px] max-h-[86px] object-contain mx-auto ${
+            data.lineWeight === 'Medium' ? 'opacity-60' : 'opacity-42'
+          }`}
+        />
+      ) : (
+        <svg
+          viewBox={`0 0 ${vb} ${vb}`}
+          className="w-full max-w-[104px] aspect-square mx-auto"
+        >
+          {data.paths.map((d, idx) => (
+            <path
+              key={idx}
+              d={d}
+              fill="none"
+              stroke="#9B958C"
+              strokeOpacity={0.62}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeDasharray={isDashed ? `${vb * 0.025} ${vb * 0.02}` : undefined}
+            />
+          ))}
+        </svg>
+      )}
       <div className="w-full text-center px-0.5">
         <div className="font-serif text-[5.5px] leading-tight text-[#4B4842] truncate">
           {data.title}
@@ -313,8 +280,6 @@ function renderMiniPuzzle(item: RenderedPuzzleItem, solved = false) {
       return <MiniCalcudoku data={item} solved={solved} />;
     case 'crossword':
       return <MiniCrossword data={item} solved={solved} />;
-    case 'word-grid':
-      return <MiniWordGrid data={item} solved={solved} />;
     case 'line-art':
       return <MiniLineArt data={item} />;
   }
@@ -324,8 +289,19 @@ export const PageContentPreview: React.FC<PageContentPreviewProps> = ({
   page,
   specs,
   stats,
+  highlighted = false,
+  onSelectPage,
 }) => {
-  const paperClass = getPaperClass(specs.paperStyle);
+  const effectivePaper =
+    page.kind === 'note-page'
+      ? (page.paperStyle ?? specs.paperStyle)
+      : specs.paperStyle;
+  const paperClass = getPaperClass(effectivePaper);
+  const highlightFrame = highlighted
+    ? 'ring-2 ring-inset ring-[#F43F5E] bg-[#F43F5E]/[0.03]'
+    : '';
+  const clickableClass =
+    page.sourcePageId && onSelectPage ? 'cursor-pointer' : '';
 
   if (page.kind === 'front-cover') {
     return (
@@ -390,15 +366,44 @@ export const PageContentPreview: React.FC<PageContentPreviewProps> = ({
   }
 
   return (
-    <div className={`w-full h-full p-2.5 flex flex-col justify-between ${paperClass}`}>
+    <div
+      onClick={() => {
+        if (page.sourcePageId && onSelectPage) {
+          onSelectPage(page.sourcePageId);
+        }
+      }}
+      className={`w-full h-full p-2.5 flex flex-col justify-between ${paperClass} ${highlightFrame} ${clickableClass}`}
+    >
       <div className="flex items-center justify-between border-b border-[#1C1B18]/15 pb-0.5">
-        <span className="font-mono text-[5.5px] uppercase tracking-wider text-[#6E6A61] truncate">
+        <span
+          className={`font-mono text-[5.5px] uppercase tracking-wider truncate ${
+            highlighted ? 'text-[#E11D48] font-bold' : 'text-[#6E6A61]'
+          }`}
+        >
           {page.headerLabel}
         </span>
-        <span className="font-mono text-[5.5px] text-[#6E6A61]">p.{page.pageNumber}</span>
+        <span
+          className={`font-mono text-[5.5px] ${
+            highlighted ? 'text-[#E11D48] font-bold' : 'text-[#6E6A61]'
+          }`}
+        >
+          p.{page.pageNumber}
+        </span>
       </div>
 
       <div className="flex-1 flex flex-col justify-center gap-1.5 py-1 overflow-hidden">
+        {page.kind === 'note-page' && (
+          <div className="w-full h-full border border-dashed border-[#1C1B18]/15 flex items-end justify-end p-1">
+            <span className="font-mono text-[5px] text-[#6E6A61] uppercase">
+              {effectivePaper === 'dot-grid'
+                ? 'DOT GRID NOTES'
+                : effectivePaper === 'graph-grid'
+                ? 'GRAPH GRID NOTES'
+                : 'BLANK NOTES'}
+            </span>
+          </div>
+        )}
+
         {page.kind === 'dot-grid-filler' && (
           <div className="w-full h-full paper-dot-grid border border-dashed border-[#1C1B18]/15 flex items-end justify-end p-1">
             <span className="font-mono text-[5px] text-[#6E6A61]">NOTES / PADDING</span>
@@ -434,3 +439,4 @@ export const PageContentPreview: React.FC<PageContentPreviewProps> = ({
     </div>
   );
 };
+

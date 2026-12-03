@@ -12,7 +12,7 @@ from reportlab.lib.colors import Color
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
-from .solvers import generate_puzzle_for_block
+from .solvers import generate_puzzle_for_page
 
 PT_PER_IN = 72.0
 LETTER_W = 11.0 * PT_PER_IN  # 792 pt
@@ -38,64 +38,143 @@ GAME_SHORT_LABELS: Dict[str, str] = {
     "kakuro": "Kakuro",
     "calcudoku": "Calcudoku",
     "crossword": "Crossword",
-    "word-grid": "Word Grid",
     "line-art": "Ink Tracing",
+    "note-page": "Notes",
 }
 
 
 # ---------- BOOKLET COMPILATION & IMPOSITION ORDERING ----------
 
 
+def normalize_items_to_pages(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Normalize both single-page BookletPage payloads and legacy GameBlock payloads."""
+    normalized: List[Dict[str, Any]] = []
+    for raw in items:
+        if "type" in raw and "pageCount" not in raw:
+            if raw.get("type") == "word-grid":
+                continue
+            normalized.append(
+                {
+                    **raw,
+                    "pageIndex": len(normalized),
+                    "layout": "2-per-page"
+                    if raw.get("layout") == "2-per-page"
+                    else "1-per-page",
+                }
+            )
+            continue
+
+        game_type = raw.get("gameType", "sudoku")
+        if game_type == "word-grid":
+            continue
+        page_count = max(1, min(32, int(raw.get("pageCount", 1))))
+        per_page = int(raw.get("puzzlesPerPage", 1))
+        layout = "2-per-page" if per_page >= 2 else "1-per-page"
+        theme = (
+            raw.get("lineArtTheme")
+            if game_type == "line-art"
+            else (raw.get("crosswordPack") if game_type == "crossword" else None)
+        )
+        block_id = str(raw.get("id", f"blk_{len(normalized)}"))
+        for i in range(page_count):
+            normalized.append(
+                {
+                    "id": f"{block_id}_p{i + 1}",
+                    "pageIndex": len(normalized),
+                    "type": game_type,
+                    "difficulty": raw.get("difficulty", "Medium"),
+                    "layout": layout,
+                    "theme": theme,
+                    "inkStyle": raw.get("tracingLineStyle", "light-solid"),
+                    "calcudokuSize": raw.get("calcudokuSize", "6x6"),
+                    "crosswordSource": raw.get("crosswordSource", "Seeded Library"),
+                    "crosswordPack": raw.get("crosswordPack", "Everyday"),
+                    "lineWeight": raw.get("lineWeight", "Fine"),
+                }
+            )
+    return normalized
+
+
 def compile_booklet(
     specs: Dict[str, Any],
-    blocks: List[Dict[str, Any]],
+    page_items: List[Dict[str, Any]],
     vault_items: List[Dict[str, Any]],
     generation_seed: int = 202611,
 ) -> Dict[str, Any]:
-    puzzle_pages: List[Dict[str, Any]] = []
+    normalized_pages = normalize_items_to_pages(page_items)
+    interior_pages: List[Dict[str, Any]] = []
     all_puzzles_with_meta: List[Dict[str, Any]] = []
     global_puzzle_num = 1
+    per_type_counts: Dict[str, int] = {}
+    puzzle_page_count = 0
+    note_page_count = 0
 
-    for block in blocks:
-        game_type = block.get("gameType", "sudoku")
-        page_count = max(1, min(32, int(block.get("pageCount", 1))))
-        per_page = (
-            int(block.get("puzzlesPerPage", 1))
-            if game_type in ("sudoku", "kakuro", "calcudoku")
-            else 1
-        )
-        per_page = 2 if per_page >= 2 else 1
-
-        block_puzzle_idx = 1
-        for _ in range(page_count):
-            page_puzzles: List[Dict[str, Any]] = []
-            for _slot in range(per_page):
-                puzzle = generate_puzzle_for_block(
-                    block, block_puzzle_idx, vault_items, generation_seed
-                )
-                page_puzzles.append(puzzle)
-                if puzzle.get("kind") != "line-art":
-                    short_lbl = GAME_SHORT_LABELS.get(game_type, game_type.title())
-                    all_puzzles_with_meta.append(
-                        {
-                            "puzzleNumber": global_puzzle_num,
-                            "label": f"{short_lbl} #{global_puzzle_num}",
-                            "puzzle": puzzle,
-                        }
-                    )
-                global_puzzle_num += 1
-                block_puzzle_idx += 1
-
-            puzzle_pages.append(
+    for page in normalized_pages:
+        page_type = page.get("type", "sudoku")
+        if page_type == "note-page":
+            note_page_count += 1
+            custom_title = str(page.get("customTitle") or "").strip()
+            interior_pages.append(
                 {
                     "pageNumber": 0,
-                    "kind": "puzzle",
-                    "blockId": block.get("id"),
-                    "gameType": game_type,
-                    "headerLabel": GAME_SHORT_LABELS.get(game_type, game_type.title()),
-                    "puzzles": page_puzzles,
+                    "kind": "note-page",
+                    "sourcePageId": page.get("id"),
+                    "pageType": "note-page",
+                    "paperStyle": page.get("notePaperStyle")
+                    or specs.get("paperStyle", "clean-white"),
+                    "headerLabel": custom_title or "Notes",
                 }
             )
+            continue
+
+        puzzle_page_count += 1
+        supports_stacked = page_type in ("sudoku", "kakuro", "calcudoku")
+        per_page = (
+            2 if (supports_stacked and page.get("layout") == "2-per-page") else 1
+        )
+        short_lbl = GAME_SHORT_LABELS.get(page_type, page_type.title())
+
+        page_puzzles: List[Dict[str, Any]] = []
+        start_num = global_puzzle_num
+        answer_count_for_page = 0
+
+        for slot in range(1, per_page + 1):
+            next_seq = per_type_counts.get(page_type, 0) + 1
+            per_type_counts[page_type] = next_seq
+
+            puzzle = generate_puzzle_for_page(
+                page, next_seq, slot, vault_items, generation_seed
+            )
+            page_puzzles.append(puzzle)
+            if puzzle.get("kind") != "line-art":
+                all_puzzles_with_meta.append(
+                    {
+                        "puzzleNumber": global_puzzle_num,
+                        "label": f"{short_lbl} #{global_puzzle_num}",
+                        "puzzle": puzzle,
+                    }
+                )
+                global_puzzle_num += 1
+                answer_count_for_page += 1
+
+        if page_type == "line-art":
+            default_header = short_lbl
+        elif answer_count_for_page == 2:
+            default_header = f"{short_lbl} · #{start_num}–#{start_num + 1}"
+        else:
+            default_header = f"{short_lbl} · #{start_num}"
+
+        custom_title = str(page.get("customTitle") or "").strip()
+        interior_pages.append(
+            {
+                "pageNumber": 0,
+                "kind": "puzzle",
+                "sourcePageId": page.get("id"),
+                "pageType": page_type,
+                "headerLabel": custom_title or default_header,
+                "puzzles": page_puzzles,
+            }
+        )
 
     answer_pages_list: List[Dict[str, Any]] = []
     if specs.get("includeAnswerKey", True) and all_puzzles_with_meta:
@@ -109,7 +188,7 @@ def compile_booklet(
                 }
             )
 
-    raw_pages = 1 + len(puzzle_pages) + len(answer_pages_list) + 1
+    raw_pages = 1 + len(interior_pages) + len(answer_pages_list) + 1
     padded_total = max(4, math.ceil(raw_pages / 4) * 4)
     filler_count = padded_total - raw_pages
 
@@ -124,7 +203,7 @@ def compile_booklet(
             "kind": "front-cover",
             "headerLabel": specs.get("coverTitle", "Puzzle Book Generator"),
         },
-        *puzzle_pages,
+        *interior_pages,
         *answer_pages_list,
         *filler_pages,
         {"pageNumber": padded_total, "kind": "back-cover", "headerLabel": "Colophon"},
@@ -170,9 +249,10 @@ def compile_booklet(
 
     stats = {
         "coverPages": 1,
-        "puzzlePages": len(puzzle_pages),
+        "puzzlePages": puzzle_page_count,
+        "notePages": note_page_count,
         "totalPuzzles": len(all_puzzles_with_meta)
-        + sum(1 for p in puzzle_pages if p.get("gameType") == "line-art"),
+        + sum(1 for p in interior_pages if p.get("pageType") == "line-art"),
         "answerPages": len(answer_pages_list),
         "backCoverPages": 1,
         "rawPages": raw_pages,
@@ -815,75 +895,15 @@ def _draw_crossword(
     c.restoreState()
 
 
-def _draw_word_grid(
-    c: canvas.Canvas,
-    data: Dict[str, Any],
-    x: float,
-    y: float,
-    w: float,
-    h: float,
-    show_solution: bool = False,
-) -> None:
-    c.saveState()
-    if show_solution:
-        n = int(data["gridSize"])
-        cell = min(w, h) / n
-        gx = x + (w - cell * n) / 2.0
-        gy = y + (h - cell * n) / 2.0
-        sol_grid = data["sampleSolutionGrid"]
-        for r in range(n):
-            for col in range(n):
-                ch = sol_grid[r][col]
-                if not ch:
-                    continue
-                cx = gx + col * cell
-                cy = gy + cell * n - (r + 1) * cell
-                c.setStrokeColor(INK)
-                c.setLineWidth(0.5)
-                c.rect(cx, cy, cell, cell, stroke=1, fill=0)
-                fs = max(5.5, cell * 0.52)
-                c.setFont("Courier", fs)
-                c.setFillColor(ACCENT)
-                c.drawString(cx + cell * 0.28, cy + (cell - fs) * 0.35, ch)
-        c.restoreState()
-        return
-
-    cols = 7
-    tile_size = min(20.0, (w - 12.0) / cols)
-    rack_w = cols * tile_size
-    rx = x + (w - rack_w) / 2.0
-    ry = y + h - tile_size - 2.0
-
-    tiles = data.get("tiles", [])[:21]
-    for idx, letter in enumerate(tiles):
-        col = idx % cols
-        row = idx // cols
-        tx = rx + col * tile_size
-        ty = ry - row * (tile_size + 3.0)
-        c.setFillColor(WHITE_BG)
-        c.setStrokeColor(INK)
-        c.setLineWidth(0.7)
-        c.rect(tx + 1.0, ty, tile_size - 2.0, tile_size - 2.0, stroke=1, fill=1)
-        fs = tile_size * 0.5
-        c.setFont("Courier", fs)
-        c.setFillColor(INK)
-        tw = c.stringWidth(letter, "Courier", fs)
-        c.drawString(tx + (tile_size - tw) / 2.0, ty + (tile_size - fs) * 0.35, letter)
-
-    rows_used = math.ceil(len(tiles) / cols) if tiles else 1
-    grid_top = ry - rows_used * (tile_size + 3.0) - 6.0
-    avail_h = grid_top - y - 4.0
-    n = 8
-    cell = max(4.0, min(w / n, avail_h / n))
-    gx = x + (w - cell * n) / 2.0
-    gy = grid_top - cell * n
-
-    c.setStrokeColor(INK_FAINT)
-    c.setLineWidth(0.35)
-    for i in range(n + 1):
-        c.line(gx + i * cell, gy, gx + i * cell, gy + cell * n)
-        c.line(gx, gy + i * cell, gx + cell * n, gy + i * cell)
-    c.restoreState()
+def _decode_data_url_image(data_url: Any) -> Optional[ImageReader]:
+    if not isinstance(data_url, str) or ";base64," not in data_url:
+        return None
+    try:
+        _, b64 = data_url.split(";base64,", 1)
+        raw = base64.b64decode(b64)
+        return ImageReader(io.BytesIO(raw))
+    except Exception:
+        return None
 
 
 def _draw_line_art(
@@ -891,23 +911,49 @@ def _draw_line_art(
 ) -> None:
     caption_h = 18.0
     avail_h = max(24.0, h - caption_h)
-    box = min(w, avail_h)
-    ox = x + (w - box) / 2.0
-    top_y = y + h - (avail_h - box) / 2.0
-    vb = float(data.get("viewBoxSize") or 100.0)
-    scale = box / vb
-    thickness = 0.9 if data.get("lineWeight") == "Medium" else 0.5
 
     c.saveState()
-    c.setStrokeColor(TRACE_INK)
-    c.setLineWidth(thickness)
-    if data.get("tracingLineStyle") == "faint-dashed":
-        c.setDash(2.2, 2.0)
+    img_reader = _decode_data_url_image(data.get("imageDataUrl"))
+    if img_reader is not None:
+        img_w, img_h = img_reader.getSize()
+        scale = min(w / max(1.0, img_w), avail_h / max(1.0, img_h))
+        draw_w = img_w * scale
+        draw_h = img_h * scale
+        dx = x + (w - draw_w) / 2.0
+        dy = y + caption_h + (avail_h - draw_h) / 2.0
+        trace_alpha = 0.54 if data.get("lineWeight") == "Medium" else 0.38
 
-    for path_str in data.get("paths", []):
-        _draw_svg_path(c, path_str, ox, top_y, scale)
+        c.saveState()
+        c.setFillAlpha(trace_alpha)
+        c.setStrokeAlpha(trace_alpha)
+        c.drawImage(
+            img_reader,
+            dx,
+            dy,
+            width=draw_w,
+            height=draw_h,
+            preserveAspectRatio=True,
+            mask="auto",
+        )
+        c.restoreState()
+    else:
+        box = min(w, avail_h)
+        ox = x + (w - box) / 2.0
+        top_y = y + h - (avail_h - box) / 2.0
+        vb = float(data.get("viewBoxSize") or 100.0)
+        scale = box / vb
+        thickness = 0.9 if data.get("lineWeight") == "Medium" else 0.5
 
-    c.setDash()
+        c.setStrokeColor(TRACE_INK)
+        c.setLineWidth(thickness)
+        if data.get("tracingLineStyle") == "faint-dashed":
+            c.setDash(2.2, 2.0)
+
+        for path_str in data.get("paths", []):
+            _draw_svg_path(c, path_str, ox, top_y, scale)
+
+        c.setDash()
+
     c.setFillColor(INK_MUTED)
     c.setFont("Times-Roman", 6.0)
     c.drawString(x, y + 8.0, str(data.get("title", ""))[:40])
@@ -937,8 +983,6 @@ def _draw_rendered_puzzle(
         _draw_calcudoku(c, puzzle, x + (w - s) / 2.0, y + (h - s) / 2.0, s, show_solution)
     elif kind == "crossword":
         _draw_crossword(c, puzzle, x, y, w, h, show_solution)
-    elif kind == "word-grid":
-        _draw_word_grid(c, puzzle, x, y, w, h, show_solution)
     elif kind == "line-art":
         _draw_line_art(c, puzzle, x, y, w, h)
 
@@ -972,7 +1016,12 @@ def _draw_booklet_page(
     compilation: Dict[str, Any],
     cover_image_reader: Optional[ImageReader],
 ) -> None:
-    paper_style = specs.get("paperStyle", "clean-white")
+    kind = page.get("kind")
+    paper_style = (
+        page.get("paperStyle") or specs.get("paperStyle", "clean-white")
+        if kind == "note-page"
+        else specs.get("paperStyle", "clean-white")
+    )
     _draw_paper_background(c, x, y, w, h, paper_style)
 
     margin_in = float(specs.get("marginIn", 0.25))
@@ -981,7 +1030,6 @@ def _draw_booklet_page(
     iy = y + margin
     iw = w - margin * 2.0
     ih = h - margin * 2.0
-    kind = page.get("kind")
 
     c.saveState()
     if kind == "front-cover":
@@ -1105,6 +1153,9 @@ def _draw_booklet_page(
     body_y = iy + 12.0
     body_w = iw
     body_h = ih - 28.0
+
+    if kind == "note-page":
+        return
 
     if kind == "dot-grid-filler":
         c.saveState()

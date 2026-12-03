@@ -40,8 +40,8 @@ elif IS_FROZEN and hasattr(sys, "_MEIPASS"):
 else:
     STATIC_DIR = Path("/app/static").resolve()
 
-ALLOWED_EXTENSIONS = {".puz", ".svg", ".json", ".txt"}
-MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB per puzzle file
+ALLOWED_EXTENSIONS = {".puz", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".json"}
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB per puzzle file
 
 _STORE_LOCK = threading.Lock()
 
@@ -52,15 +52,33 @@ def _ensure_storage() -> None:
         _write_store({"items": [], "logs": []})
 
 
+def _is_valid_log_entry(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    sha = str(entry.get("sha256") or "")
+    if sha.startswith("00000000"):
+        return False
+    return entry.get("status") == "accepted"
+
+
 def _read_store() -> Dict[str, Any]:
     _ensure_storage()
     try:
         raw = USER_DATA_FILE.read_text(encoding="utf-8")
         data = json.loads(raw)
         if isinstance(data, dict):
+            raw_items = data.get("items", []) if isinstance(data.get("items"), list) else []
+            raw_logs = data.get("logs", []) if isinstance(data.get("logs"), list) else []
+            clean_items = [
+                it for it in raw_items
+                if isinstance(it, dict)
+                and it.get("gameType") != "word-grid"
+                and not str(it.get("sha256") or "").startswith("00000000")
+            ]
+            clean_logs = [lg for lg in raw_logs if _is_valid_log_entry(lg)]
             return {
-                "items": data.get("items", []) if isinstance(data.get("items"), list) else [],
-                "logs": data.get("logs", []) if isinstance(data.get("logs"), list) else [],
+                "items": clean_items,
+                "logs": clean_logs,
             }
     except Exception:
         pass
@@ -89,6 +107,7 @@ def _safe_upload_path(stored_name: str) -> Path:
 
 class GenerateBookletRequest(BaseModel):
     specs: Dict[str, Any]
+    pages: Optional[List[Dict[str, Any]]] = None
     blocks: Optional[List[Dict[str, Any]]] = None
     queue: Optional[List[Dict[str, Any]]] = None
     generationSeed: int = Field(default=202611)
@@ -124,31 +143,19 @@ async def upload_vault_file(file: UploadFile = File(...)) -> Dict[str, Any]:
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail="Unsupported file type. Allowed: .puz, .svg, .json, .txt",
+            detail="Unsupported file type. Allowed: .puz, .json, .svg, .png, .jpg, .jpeg, .webp",
         )
 
     raw_bytes = await file.read()
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Uploaded file exceeds 5 MB limit.")
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds 50 MB limit.")
 
     now_iso = datetime.now(timezone.utc).isoformat()
     try:
         parsed_item, sha256 = parse_uploaded_puzzle_bytes(raw_bytes, safe_name)
     except Exception as exc:
-        log_entry = {
-            "id": f"log_{uuid.uuid4().hex[:10]}",
-            "filename": safe_name,
-            "status": "rejected",
-            "sha256": "0000000000000000",
-            "duplicateOf": f"parse error ({exc})",
-            "reason": str(exc),
-            "timestamp": now_iso,
-        }
-        with _STORE_LOCK:
-            store = _read_store()
-            store["logs"] = [log_entry, *store["logs"]][:25]
-            _write_store(store)
-        return {"status": "rejected", "item": None, "log": log_entry}
+        # Never persist failed or unparseable uploads to user_data.json
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     with _STORE_LOCK:
         store = _read_store()
@@ -165,8 +172,6 @@ async def upload_vault_file(file: UploadFile = File(...)) -> Dict[str, Any]:
                 "reason": "Matches existing content hash",
                 "timestamp": now_iso,
             }
-            store["logs"] = [log_entry, *store["logs"]][:25]
-            _write_store(store)
             return {"status": "rejected", "item": None, "log": log_entry}
 
         stored_name = f"{sha256[:12]}_{safe_name}"
@@ -239,9 +244,13 @@ def reset_vault() -> Dict[str, str]:
 
 @app.post("/api/generate-booklet")
 def generate_booklet_pdf(payload: GenerateBookletRequest) -> Response:
-    blocks = payload.blocks if payload.blocks is not None else (payload.queue or [])
-    if not blocks:
-        raise HTTPException(status_code=400, detail="At least one game block is required.")
+    page_items = (
+        payload.pages
+        if payload.pages is not None
+        else (payload.blocks if payload.blocks is not None else (payload.queue or []))
+    )
+    if not page_items:
+        raise HTTPException(status_code=400, detail="At least one page is required.")
 
     with _STORE_LOCK:
         store = _read_store()
@@ -260,7 +269,7 @@ def generate_booklet_pdf(payload: GenerateBookletRequest) -> Response:
 
     compilation = compile_booklet(
         specs=payload.specs,
-        blocks=blocks,
+        page_items=page_items,
         vault_items=merged_vault,
         generation_seed=payload.generationSeed,
     )

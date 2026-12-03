@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Download,
+  Eye,
   FileJson,
   Layers,
   Scissors,
@@ -14,6 +15,8 @@ import { PageContentPreview } from './PageContentPreview';
 interface ImpositionPreviewProps {
   specs: PrintSpecs;
   compilation: BookletCompilation;
+  selectedPageId: string | null;
+  onSelectPageId: (id: string) => void;
   isExportingPdf: boolean;
   onDownloadPdf: () => void;
   onDownloadManifest: () => void;
@@ -24,7 +27,16 @@ const SpreadFrame: React.FC<{
   specs: PrintSpecs;
   compilation: BookletCompilation;
   sideLabel: string;
-}> = ({ spread, specs, compilation, sideLabel }) => {
+  selectedPageNumber: number | null;
+  onSelectPage: (sourcePageId: string) => void;
+}> = ({
+  spread,
+  specs,
+  compilation,
+  sideLabel,
+  selectedPageNumber,
+  onSelectPage,
+}) => {
   const panelRatio = specs.widthIn / specs.heightIn;
   const spreadAspect = `${(panelRatio * 2).toFixed(3)} / 1`;
 
@@ -58,6 +70,11 @@ const SpreadFrame: React.FC<{
               page={spread.leftPage}
               specs={specs}
               stats={compilation.stats}
+              highlighted={
+                selectedPageNumber !== null &&
+                spread.leftPage.pageNumber === selectedPageNumber
+              }
+              onSelectPage={onSelectPage}
             />
           </div>
 
@@ -66,6 +83,11 @@ const SpreadFrame: React.FC<{
               page={spread.rightPage}
               specs={specs}
               stats={compilation.stats}
+              highlighted={
+                selectedPageNumber !== null &&
+                spread.rightPage.pageNumber === selectedPageNumber
+              }
+              onSelectPage={onSelectPage}
             />
           </div>
 
@@ -84,12 +106,57 @@ const SpreadFrame: React.FC<{
 export const ImpositionPreview: React.FC<ImpositionPreviewProps> = ({
   specs,
   compilation,
+  selectedPageId,
+  onSelectPageId,
   isExportingPdf,
   onDownloadPdf,
   onDownloadManifest,
 }) => {
   const [selectedSheetIndex, setSelectedSheetIndex] = useState(0);
   const [sideView, setSideView] = useState<'duplex' | 'front' | 'back'>('duplex');
+
+  const selectedCompiledPage = useMemo(
+    () =>
+      selectedPageId
+        ? compilation.pages.find((p) => p.sourcePageId === selectedPageId) ?? null
+        : null,
+    [compilation.pages, selectedPageId]
+  );
+
+  const selectedLocation = useMemo(() => {
+    if (!selectedCompiledPage) return null;
+    const pNum = selectedCompiledPage.pageNumber;
+    for (let sIdx = 0; sIdx < compilation.sheets.length; sIdx++) {
+      const sheet = compilation.sheets[sIdx];
+      for (const sp of sheet.frontSpreads) {
+        if (sp.leftPage.pageNumber === pNum) {
+          return { sheetIndex: sIdx, sheetNumber: sheet.sheetNumber, side: 'Front' as const, panel: 'Left' as const };
+        }
+        if (sp.rightPage.pageNumber === pNum) {
+          return { sheetIndex: sIdx, sheetNumber: sheet.sheetNumber, side: 'Front' as const, panel: 'Right' as const };
+        }
+      }
+      for (const sp of sheet.backSpreads) {
+        if (sp.leftPage.pageNumber === pNum) {
+          return { sheetIndex: sIdx, sheetNumber: sheet.sheetNumber, side: 'Back' as const, panel: 'Left' as const };
+        }
+        if (sp.rightPage.pageNumber === pNum) {
+          return { sheetIndex: sIdx, sheetNumber: sheet.sheetNumber, side: 'Back' as const, panel: 'Right' as const };
+        }
+      }
+    }
+    return null;
+  }, [compilation.sheets, selectedCompiledPage]);
+
+  useEffect(() => {
+    if (!selectedLocation) return;
+    setSelectedSheetIndex(selectedLocation.sheetIndex);
+    if (sideView === 'front' && selectedLocation.side === 'Back') {
+      setSideView('duplex');
+    } else if (sideView === 'back' && selectedLocation.side === 'Front') {
+      setSideView('duplex');
+    }
+  }, [selectedLocation, sideView]);
 
   const safeSheetIdx = Math.min(
     selectedSheetIndex,
@@ -103,14 +170,53 @@ export const ImpositionPreview: React.FC<ImpositionPreviewProps> = ({
     return {
       num: idx + 1,
       kind: page?.kind ?? 'dot-grid-filler',
+      sourcePageId: page?.sourcePageId,
     };
   });
+
+  const panelAspect = `${(specs.widthIn / specs.heightIn).toFixed(3)} / 1`;
 
   return (
     <aside
       id="sheet-inspector"
       className="lg:sticky lg:top-6 flex flex-col gap-5"
     >
+      {/* Selected Page Spotlight */}
+      {selectedCompiledPage && (
+        <section className="bg-[#18181B] border border-[#27272A] p-5">
+          <div className="flex items-start justify-between gap-3 border-b border-[#27272A] pb-3 mb-4">
+            <div>
+              <div className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-[#FB7185]">
+                <Eye className="w-3.5 h-3.5" />
+                <span>Selected Page Preview</span>
+              </div>
+              <div className="text-sm font-semibold text-[#E4E4E7] mt-1">
+                Page {selectedCompiledPage.pageNumber} · {selectedCompiledPage.headerLabel}
+              </div>
+            </div>
+            {selectedLocation && (
+              <span className="px-2 py-1 text-[10px] font-mono bg-[#111113] border border-[#F43F5E]/50 text-[#FDA4AF] tabular-nums whitespace-nowrap">
+                Sheet {selectedLocation.sheetNumber} · {selectedLocation.side} {selectedLocation.panel}
+              </span>
+            )}
+          </div>
+
+          <div className="flex justify-center cutting-mat-dark border border-[#27272A] p-3">
+            <div
+              className="w-full max-w-[205px] border border-[#3F3F46] bg-white text-[#111113] shadow-lg overflow-hidden"
+              style={{ aspectRatio: panelAspect }}
+            >
+              <PageContentPreview
+                page={selectedCompiledPage}
+                specs={specs}
+                stats={stats}
+                highlighted={false}
+              />
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Page Count & Sheet Breakdown */}
       <section className="bg-[#18181B] border border-[#27272A] p-5">
         <div className="flex items-start justify-between gap-4 border-b border-[#27272A] pb-4">
@@ -147,10 +253,10 @@ export const ImpositionPreview: React.FC<ImpositionPreviewProps> = ({
           </div>
           <div>
             <dt className="font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA]">
-              Puzzles
+              Interior
             </dt>
             <dd className="font-mono font-medium text-[#E4E4E7] tabular-nums mt-0.5">
-              {stats.puzzlePages} pp · {stats.totalPuzzles}
+              {stats.puzzlePages + stats.notePages} pp · {stats.totalPuzzles} pz
             </dd>
           </div>
           <div>
@@ -163,7 +269,7 @@ export const ImpositionPreview: React.FC<ImpositionPreviewProps> = ({
           </div>
           <div>
             <dt className="font-mono text-[10px] uppercase tracking-[0.1em] text-[#A1A1AA]">
-              Blank Notes
+              Pad Notes
             </dt>
             <dd className="font-mono font-medium text-[#E4E4E7] tabular-nums mt-0.5">
               {stats.fillerPages} pp
@@ -181,22 +287,36 @@ export const ImpositionPreview: React.FC<ImpositionPreviewProps> = ({
           </div>
           <div className="grid grid-cols-6 sm:grid-cols-8 gap-1">
             {signatureSlots.map((slot) => {
-              const tone =
-                slot.kind === 'front-cover' || slot.kind === 'back-cover'
-                  ? 'bg-[#27272A] text-[#E4E4E7] border-[#3F3F46]'
-                  : slot.kind === 'answer-key'
-                  ? 'bg-[#111113] text-[#E4E4E7] border-[#52525B]'
-                  : slot.kind === 'dot-grid-filler'
-                  ? 'bg-[#F43F5E]/10 text-[#FB7185] border-[#F43F5E]'
-                  : 'bg-[#111113] text-[#A1A1AA] border-[#27272A]';
+              const isSelected =
+                selectedCompiledPage !== null &&
+                slot.num === selectedCompiledPage.pageNumber;
+              const tone = isSelected
+                ? 'bg-[#F43F5E] text-white border-[#F43F5E] font-bold'
+                : slot.kind === 'front-cover' || slot.kind === 'back-cover'
+                ? 'bg-[#27272A] text-[#E4E4E7] border-[#3F3F46]'
+                : slot.kind === 'answer-key'
+                ? 'bg-[#111113] text-[#E4E4E7] border-[#52525B]'
+                : slot.kind === 'note-page'
+                ? 'bg-[#27272A]/70 text-[#D4D4D8] border-[#52525B]'
+                : slot.kind === 'dot-grid-filler'
+                ? 'bg-[#F43F5E]/10 text-[#FB7185] border-[#F43F5E]/60'
+                : 'bg-[#111113] text-[#A1A1AA] border-[#27272A]';
               return (
-                <div
+                <button
                   key={slot.num}
+                  type="button"
+                  onClick={() => {
+                    if (slot.sourcePageId) {
+                      onSelectPageId(slot.sourcePageId);
+                    }
+                  }}
                   title={`Page ${slot.num}: ${slot.kind.replace(/-/g, ' ')}`}
-                  className={`h-7 border text-[10px] font-mono tabular-nums flex items-center justify-center ${tone}`}
+                  className={`h-7 border text-[10px] font-mono tabular-nums flex items-center justify-center ${tone} ${
+                    slot.sourcePageId ? 'cursor-pointer hover:border-[#F43F5E]' : 'cursor-default'
+                  }`}
                 >
                   {String(slot.num).padStart(2, '0')}
-                </div>
+                </button>
               );
             })}
           </div>
@@ -303,6 +423,8 @@ export const ImpositionPreview: React.FC<ImpositionPreviewProps> = ({
                       spread={spread}
                       specs={specs}
                       compilation={compilation}
+                      selectedPageNumber={selectedCompiledPage?.pageNumber ?? null}
+                      onSelectPage={onSelectPageId}
                       sideLabel={
                         activeSheet.frontSpreads.length > 1
                           ? idx === 0
@@ -334,6 +456,8 @@ export const ImpositionPreview: React.FC<ImpositionPreviewProps> = ({
                       spread={spread}
                       specs={specs}
                       compilation={compilation}
+                      selectedPageNumber={selectedCompiledPage?.pageNumber ?? null}
+                      onSelectPage={onSelectPageId}
                       sideLabel={
                         activeSheet.backSpreads.length > 1
                           ? idx === 0
@@ -378,3 +502,4 @@ export const ImpositionPreview: React.FC<ImpositionPreviewProps> = ({
     </aside>
   );
 };
+

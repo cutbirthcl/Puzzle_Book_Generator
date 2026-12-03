@@ -12,7 +12,6 @@ interface RawSeedEntry {
   canonicalContent: string;
   crosswordData?: VaultItem['crosswordData'];
   illustrationData?: VaultItem['illustrationData'];
-  customWords?: string[];
 }
 
 const RAW_SEED_ENTRIES: RawSeedEntry[] = [
@@ -42,15 +41,6 @@ const RAW_SEED_ENTRIES: RawSeedEntry[] = [
     summary: '7×7 tough crossword · 12 clues · Gutenberg Midnight',
     canonicalContent: JSON.stringify(SEEDED_CROSSWORDS['Cryptic/Tough'][0]),
     crosswordData: SEEDED_CROSSWORDS['Cryptic/Tough'][0],
-  },
-  {
-    id: 'seed-wordgrid-lexicon',
-    filename: 'pocket_lexicon_packs.txt',
-    gameType: 'word-grid',
-    packOrTheme: 'Everyday / Sci-Fi / Nature',
-    summary: 'Curated 21-tile anagram pools across 3 themed lexicons',
-    canonicalContent: 'POCKET_PUZZLE_PRESS::SEED::WORDGRID_LEXICONS_V1',
-    customWords: ['PRESS', 'FOLIO', 'STAMP', 'CEDAR', 'ORBIT', 'RUNE', 'TRAIL', 'PAPER'],
   },
   ...PUBLIC_DOMAIN_PLATES.map((plate) => ({
     id: plate.id,
@@ -89,7 +79,6 @@ export async function buildSeededVaultItems(): Promise<VaultItem[]> {
       summary: entry.summary,
       crosswordData: entry.crosswordData,
       illustrationData: entry.illustrationData,
-      customWords: entry.customWords,
     });
   }
   return results;

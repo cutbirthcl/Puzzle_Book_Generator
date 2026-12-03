@@ -1,8 +1,11 @@
 import {
+  BookletPage,
   CalcudokuCage,
   CalcudokuPuzzleData,
+  CrosswordPack,
   CrosswordParsedData,
   CrosswordPuzzleData,
+  CrosswordSource,
   DifficultyLevel,
   GameBlock,
   KakuroCell,
@@ -14,8 +17,6 @@ import {
   SudokuPuzzleData,
   TracingLineStyle,
   VaultItem,
-  WordGridPuzzleData,
-  WordGridTheme,
 } from '../types/booklet';
 import { PUBLIC_DOMAIN_PLATES } from './publicDomainPlates';
 
@@ -586,9 +587,28 @@ export const SEEDED_CROSSWORDS: Record<string, CrosswordParsedData[]> = {
 
 export function generateCrossword(
   index: number,
-  block: GameBlock,
+  options: {
+    crosswordSource: CrosswordSource;
+    crosswordPack: CrosswordPack;
+    vaultItemId?: string;
+  },
   vaultItems: VaultItem[]
 ): CrosswordPuzzleData {
+  if (options.vaultItemId) {
+    const exact = vaultItems.find(
+      (v) => v.id === options.vaultItemId && v.gameType === 'crossword' && v.crosswordData
+    );
+    if (exact && exact.crosswordData) {
+      return {
+        kind: 'crossword',
+        index,
+        pack: exact.packOrTheme || options.crosswordPack,
+        sourceLabel: `${exact.source === 'uploaded' ? 'Uploaded' : 'Seeded'} · ${exact.filename}`,
+        data: exact.crosswordData,
+      };
+    }
+  }
+
   const uploadedCrosswords = vaultItems.filter(
     (v) => v.gameType === 'crossword' && v.source === 'uploaded' && v.crosswordData
   );
@@ -596,144 +616,91 @@ export function generateCrossword(
     (v) => v.gameType === 'crossword' && v.source === 'seeded' && v.crosswordData
   );
 
-  if (block.crosswordSource === 'Uploaded .puz Files' && uploadedCrosswords.length > 0) {
+  if (options.crosswordSource === 'Uploaded .puz Files' && uploadedCrosswords.length > 0) {
     const picked = uploadedCrosswords[(index - 1) % uploadedCrosswords.length];
     return {
       kind: 'crossword',
       index,
-      pack: block.crosswordPack,
+      pack: options.crosswordPack,
       sourceLabel: `Uploaded · ${picked.filename}`,
       data: picked.crosswordData!,
     };
   }
 
-  if (block.crosswordPack === 'Custom Upload' && uploadedCrosswords.length > 0) {
+  if (options.crosswordPack === 'Custom Upload' && uploadedCrosswords.length > 0) {
     const picked = uploadedCrosswords[(index - 1) % uploadedCrosswords.length];
     return {
       kind: 'crossword',
       index,
-      pack: block.crosswordPack,
+      pack: options.crosswordPack,
       sourceLabel: `Upload · ${picked.filename}`,
       data: picked.crosswordData!,
     };
   }
 
   const matchingSeeded = seededCrosswords.filter(
-    (v) => v.packOrTheme === block.crosswordPack && v.crosswordData
+    (v) => v.packOrTheme === options.crosswordPack && v.crosswordData
   );
   if (matchingSeeded.length > 0) {
     const picked = matchingSeeded[(index - 1) % matchingSeeded.length];
     return {
       kind: 'crossword',
       index,
-      pack: block.crosswordPack,
+      pack: options.crosswordPack,
       sourceLabel: `Seeded · ${picked.filename}`,
       data: picked.crosswordData!,
     };
   }
 
   const fallbackPool =
-    SEEDED_CROSSWORDS[block.crosswordPack] ?? SEEDED_CROSSWORDS['Mini 5x5'];
+    SEEDED_CROSSWORDS[options.crosswordPack] ?? SEEDED_CROSSWORDS['Mini 5x5'];
 
   const data = fallbackPool[(index - 1) % fallbackPool.length];
   return {
     kind: 'crossword',
     index,
-    pack: block.crosswordPack,
+    pack: options.crosswordPack,
     sourceLabel:
-      block.crosswordSource === 'Uploaded .puz Files'
+      options.crosswordSource === 'Uploaded .puz Files'
         ? 'Fallback Seed (Upload .puz in Vault)'
-        : `Seeded · ${block.crosswordPack}`,
+        : `Seeded · ${options.crosswordPack}`,
     data,
   };
 }
 
-// ---------- 5. WORD GRID / BANANAGRAMS ----------
-const WORD_BANKS: Record<WordGridTheme, string[][]> = {
-  'Everyday Vocabulary': [
-    ['PAPER', 'FOLIO', 'PRESS', 'STAMP', 'INK', 'BIND'],
-    ['COFFEE', 'TRAIN', 'STATION', 'TICKET', 'NOTES', 'READ'],
-    ['PENCIL', 'RULER', 'TABLE', 'CHAIR', 'LAMP', 'DESK'],
-  ],
-  'Sci-Fi & Fantasy': [
-    ['ORBIT', 'NEBULA', 'STAR', 'WARP', 'BEAM', 'SHIP'],
-    ['DRAGON', 'RUNE', 'QUEST', 'CASTLE', 'BLADE', 'MAGE'],
-    ['CYBER', 'DROID', 'PULSE', 'NEXUS', 'COMET', 'VOID'],
-  ],
-  'Nature & Outdoors': [
-    ['CEDAR', 'TRAIL', 'RIVER', 'PEAK', 'MOSS', 'FERN'],
-    ['ACORN', 'BIRCH', 'CREEK', 'MEADOW', 'STONE', 'HAWK'],
-    ['CLOUD', 'FROST', 'PINE', 'VALLEY', 'BROOK', 'LEAF'],
-  ],
-  'Custom Word List': [
-    ['PRINT', 'BOOK', 'FOLD', 'STITCH', 'GRID', 'CROP'],
-  ],
-};
-
-export function generateWordGrid(
-  index: number,
-  block: GameBlock,
-  vaultItems: VaultItem[],
-  seed: number
-): WordGridPuzzleData {
-  const rng = createRng(seed + index * 2027);
-
-  const customVaultWords = vaultItems
-    .filter((v) => v.customWords && v.customWords.length > 0)
-    .flatMap((v) => v.customWords ?? []);
-
-  let targetWords: string[];
-  if (block.wordGridTheme === 'Custom Word List' && customVaultWords.length >= 4) {
-    targetWords = shuffle(customVaultWords, rng).slice(0, 6);
-  } else {
-    const sets = WORD_BANKS[block.wordGridTheme];
-    targetWords = sets[(index - 1) % sets.length];
-  }
-
-  const letters = targetWords.join('').split('');
-  if (block.wordGridDifficulty === 'Timed Sprint') {
-    letters.push('E', 'A', 'R', 'T', 'S');
-  }
-  const tiles = shuffle(letters, rng).slice(0, 21);
-
-  const gridSize = 7;
-  const sampleSolutionGrid = Array.from({ length: gridSize }, () =>
-    Array(gridSize).fill('')
-  );
-  const w0 = targetWords[0] || 'PRESS';
-  for (let c = 0; c < Math.min(gridSize, w0.length); c++) {
-    sampleSolutionGrid[3][c] = w0[c];
-  }
-  const w1 = targetWords[1] || 'PAPER';
-  for (let r = 0; r < Math.min(gridSize, w1.length); r++) {
-    sampleSolutionGrid[r][1] = w1[r];
-  }
-  const w2 = targetWords[2] || 'INK';
-  for (let r = 0; r < Math.min(gridSize, w2.length); r++) {
-    if (r + 1 < gridSize) sampleSolutionGrid[r + 1][4] = w2[r];
-  }
-
-  return {
-    kind: 'word-grid',
-    index,
-    theme: block.wordGridTheme,
-    difficulty: block.wordGridDifficulty,
-    tiles,
-    targetWords,
-    gridSize,
-    sampleSolutionGrid,
-  };
-}
-
-// ---------- 6. PUBLIC DOMAIN INK TRACING PLATES ----------
+// ---------- 5. PUBLIC DOMAIN INK TRACING PLATES ----------
 export function generateLineArt(
   index: number,
   theme: LineArtTheme,
   lineWeight: LineWeight,
   tracingLineStyle: TracingLineStyle,
-  vaultItems: VaultItem[]
+  vaultItems: VaultItem[],
+  vaultItemId?: string,
+  customTitle?: string
 ): LineArtPuzzleData {
-  // Check uploaded SVG plates if selected
+  if (vaultItemId) {
+    const exact = vaultItems.find(
+      (v) => v.id === vaultItemId && v.gameType === 'line-art' && v.illustrationData
+    );
+    if (exact && exact.illustrationData) {
+      const ill = exact.illustrationData;
+      return {
+        kind: 'line-art',
+        index,
+        theme,
+        lineWeight,
+        tracingLineStyle,
+        title: customTitle?.trim() || ill.title,
+        attribution: ill.attribution,
+        viewBoxSize: ill.viewBoxSize,
+        paths: ill.paths ?? [],
+        imageDataUrl: ill.imageDataUrl,
+        imageWidth: ill.imageWidth,
+        imageHeight: ill.imageHeight,
+      };
+    }
+  }
+
   const uploadedPlates = vaultItems.filter(
     (v) => v.gameType === 'line-art' && v.source === 'uploaded' && v.illustrationData
   );
@@ -747,10 +714,13 @@ export function generateLineArt(
       theme,
       lineWeight,
       tracingLineStyle,
-      title: ill.title,
+      title: customTitle?.trim() || ill.title,
       attribution: ill.attribution,
       viewBoxSize: ill.viewBoxSize,
-      paths: ill.paths,
+      paths: ill.paths ?? [],
+      imageDataUrl: ill.imageDataUrl,
+      imageWidth: ill.imageWidth,
+      imageHeight: ill.imageHeight,
     };
   }
 
@@ -764,11 +734,59 @@ export function generateLineArt(
     theme,
     lineWeight,
     tracingLineStyle,
-    title: plate.title,
+    title: customTitle?.trim() || plate.title,
     attribution: `${plate.attribution} · ${plate.year}`,
     viewBoxSize: plate.viewBoxSize,
     paths: plate.paths,
   };
+}
+
+export function generatePuzzleForPage(
+  page: BookletPage,
+  sequenceIndex: number,
+  slotInPage: number,
+  vaultItems: VaultItem[],
+  baseSeed = 202611
+): RenderedPuzzleItem {
+  const pageSeed =
+    baseSeed +
+    page.id
+      .split('')
+      .reduce((acc, ch) => acc + ch.charCodeAt(0) * 17, 0) +
+    slotInPage * 1009;
+
+  switch (page.type) {
+    case 'sudoku':
+      return generateSudoku(slotInPage, page.difficulty, pageSeed);
+    case 'kakuro':
+      return generateKakuro(slotInPage, page.difficulty, pageSeed);
+    case 'calcudoku': {
+      const sizeStr = page.calcudokuSize ?? '6x6';
+      const sizeNum = sizeStr === '4x4' ? 4 : sizeStr === '8x8' ? 8 : 6;
+      return generateCalcudoku(slotInPage, sizeNum, page.difficulty, pageSeed);
+    }
+    case 'crossword':
+      return generateCrossword(
+        sequenceIndex,
+        {
+          crosswordSource: page.crosswordSource ?? 'Seeded Library',
+          crosswordPack: (page.crosswordPack ?? page.theme ?? 'Everyday') as CrosswordPack,
+          vaultItemId: page.vaultItemId,
+        },
+        vaultItems
+      );
+    case 'line-art':
+    default:
+      return generateLineArt(
+        sequenceIndex,
+        (page.theme ?? 'Botanical Engravings') as LineArtTheme,
+        page.lineWeight ?? 'Fine',
+        page.inkStyle ?? 'light-solid',
+        vaultItems,
+        page.vaultItemId,
+        page.customTitle
+      );
+  }
 }
 
 export function generatePuzzleForBlock(
@@ -794,9 +812,14 @@ export function generatePuzzleForBlock(
       return generateCalcudoku(puzzleIndexInBlock, sizeNum, block.difficulty, blockSeed);
     }
     case 'crossword':
-      return generateCrossword(puzzleIndexInBlock, block, vaultItems);
-    case 'word-grid':
-      return generateWordGrid(puzzleIndexInBlock, block, vaultItems, blockSeed);
+      return generateCrossword(
+        puzzleIndexInBlock,
+        {
+          crosswordSource: block.crosswordSource,
+          crosswordPack: block.crosswordPack,
+        },
+        vaultItems
+      );
     case 'line-art':
       return generateLineArt(
         puzzleIndexInBlock,

@@ -1,6 +1,6 @@
 # Puzzle Book Generator
 
-A printable saddle-stitch pocket puzzle booklet maker with procedural on-the-fly generators (**Sudoku**, **Kakuro**, **Calcudoku / KenKen**), **Crossword (`.puz`)** import, **Word Grid** tile pools, and **Public Domain Ink Tracing** plates. Runs either with the Python FastAPI + ReportLab PDF imposition backend or fully client-side in any modern browser.
+A printable saddle-stitch pocket puzzle booklet maker with procedural on-the-fly generators (**Sudoku**, **Kakuro**, **Calcudoku / KenKen**), **Crossword (`.puz`)** import, **Public Domain Ink Tracing** plates, and custom **Note / Sketch** pages. Runs either with the Python FastAPI + ReportLab PDF imposition backend or fully client-side in any modern browser.
 
 ---
 
@@ -51,6 +51,5 @@ Open **Puzzle Library → Manage Files** to import custom content (with automati
 | Format | Game Section | Notes |
 | --- | --- | --- |
 | **`.puz`** | Crossword | Standard Across Lite (`ACROSS&DOWN`) binary crossword files |
-| **`.svg`** | Ink Tracing | Vector `<path d="...">` line drawings rendered in light tracing ink |
-| **`.json`** | Crossword / Word Grid | Structured puzzle JSON (`{ title, width, height, solutionGrid, acrossClues, downClues }` or `{ words: [...] }`) |
-| **`.txt`** | Word Grid | Plain-text word lists separated by spaces, commas, semicolons, or newlines (3–12 letters) |
+| **`.svg` / `.png` / `.jpg` / `.webp`** | Ink Tracing | Vector line drawings and raster images converted to light tracing guides |
+| **`.json`** | Crossword | Structured crossword JSON (`{ title, width, height, solutionGrid, acrossClues, downClues }`) |

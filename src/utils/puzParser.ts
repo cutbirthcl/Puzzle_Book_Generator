@@ -1,5 +1,9 @@
-import { CrosswordParsedData, GameType, PublicDomainIllustrationData, VaultItem } from '../types/booklet';
+import { CrosswordParsedData, PublicDomainIllustrationData, VaultItem } from '../types/booklet';
 import { sha256HexFromBytes } from './hash';
+import { normalizeLineArtRasterFile } from './imageProcessor';
+
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
+const RASTER_EXT_RE = /\.(png|jpe?g|webp)$/i;
 
 function readNullTerminatedStrings(
   bytes: Uint8Array,
@@ -140,14 +144,109 @@ export function parsePuzBinary(
   };
 }
 
+const KNOWN_SVG_ENTITIES: Record<string, string> = {
+  ns_svg: 'http://www.w3.org/2000/svg',
+  ns_xlink: 'http://www.w3.org/1999/xlink',
+  ns_ai: 'http://ns.adobe.com/AdobeIllustrator/10.0/',
+  ns_graphs: 'http://ns.adobe.com/Graphs/1.0/',
+  ns_vars: 'http://ns.adobe.com/Variables/1.0/',
+  ns_imrep: 'http://ns.adobe.com/ImageReplacement/1.0/',
+  ns_sfw: 'http://ns.adobe.com/SaveForWeb/1.0/',
+  ns_custom: 'http://ns.adobe.com/GenericCustomNamespace/1.0/',
+  ns_flows: 'http://ns.adobe.com/Flows/1.0/',
+};
+const STD_XML_ENTITIES = new Set(['amp', 'lt', 'gt', 'quot', 'apos']);
+
+function sanitizeSvgMarkup(svgText: string): string {
+  let cleaned = svgText.replace(/^\uFEFF/, '').trim();
+  for (const [name, val] of Object.entries(KNOWN_SVG_ENTITIES)) {
+    cleaned = cleaned.replace(new RegExp(`&${name};`, 'g'), val);
+  }
+  cleaned = cleaned
+    .replace(/<!DOCTYPE\b[^>]*?\[[\s\S]*?\]\s*>/gi, '')
+    .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
+    .replace(/<!ENTITY[\s\S]*?>/gi, '')
+    .replace(/<!ELEMENT[\s\S]*?>/gi, '')
+    .replace(/<!ATTLIST[\s\S]*?>/gi, '')
+    .replace(/<!NOTATION[\s\S]*?>/gi, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<script\b[^>]*\/>/gi, '');
+
+  cleaned = cleaned.replace(
+    /&([A-Za-z_][A-Za-z0-9._-]*|#[0-9]+|#x[0-9A-Fa-f]+);/g,
+    (full, name: string) => {
+      if (STD_XML_ENTITIES.has(name) || name.startsWith('#')) return full;
+      return '';
+    }
+  );
+  return cleaned.trim();
+}
+
+function parseSvgNumber(raw: string | null, fallback = 0): number {
+  if (!raw) return fallback;
+  const parsed = parseFloat(raw);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function shapeElementToPath(el: Element): string | null {
+  const tag = el.tagName.split(':').pop()?.toLowerCase() ?? '';
+  if (tag === 'path') {
+    const d = el.getAttribute('d')?.trim();
+    return d || null;
+  }
+  if (tag === 'line') {
+    const x1 = parseSvgNumber(el.getAttribute('x1'));
+    const y1 = parseSvgNumber(el.getAttribute('y1'));
+    const x2 = parseSvgNumber(el.getAttribute('x2'));
+    const y2 = parseSvgNumber(el.getAttribute('y2'));
+    return `M ${x1} ${y1} L ${x2} ${y2}`;
+  }
+  if (tag === 'rect') {
+    const x = parseSvgNumber(el.getAttribute('x'));
+    const y = parseSvgNumber(el.getAttribute('y'));
+    const w = parseSvgNumber(el.getAttribute('width'));
+    const h = parseSvgNumber(el.getAttribute('height'));
+    if (w <= 0 || h <= 0) return null;
+    return `M ${x} ${y} H ${x + w} V ${y + h} H ${x} Z`;
+  }
+  if (tag === 'circle') {
+    const cx = parseSvgNumber(el.getAttribute('cx'));
+    const cy = parseSvgNumber(el.getAttribute('cy'));
+    const r = parseSvgNumber(el.getAttribute('r'));
+    if (r <= 0) return null;
+    return `M ${cx - r} ${cy} A ${r} ${r} 0 1 0 ${cx + r} ${cy} A ${r} ${r} 0 1 0 ${cx - r} ${cy} Z`;
+  }
+  if (tag === 'ellipse') {
+    const cx = parseSvgNumber(el.getAttribute('cx'));
+    const cy = parseSvgNumber(el.getAttribute('cy'));
+    const rx = parseSvgNumber(el.getAttribute('rx'));
+    const ry = parseSvgNumber(el.getAttribute('ry'));
+    if (rx <= 0 || ry <= 0) return null;
+    return `M ${cx - rx} ${cy} A ${rx} ${ry} 0 1 0 ${cx + rx} ${cy} A ${rx} ${ry} 0 1 0 ${cx - rx} ${cy} Z`;
+  }
+  if (tag === 'polygon' || tag === 'polyline') {
+    const ptsRaw = el.getAttribute('points') ?? '';
+    const nums = ptsRaw.match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g);
+    if (!nums || nums.length < 4) return null;
+    const cmds = [`M ${nums[0]} ${nums[1]}`];
+    for (let i = 2; i < nums.length - 1; i += 2) {
+      cmds.push(`L ${nums[i]} ${nums[i + 1]}`);
+    }
+    if (tag === 'polygon') cmds.push('Z');
+    return cmds.join(' ');
+  }
+  return null;
+}
+
 function parseSvgIllustration(
   svgText: string,
   filename: string
 ): PublicDomainIllustrationData {
+  const sanitized = sanitizeSvgMarkup(svgText);
   const parser = new DOMParser();
-  const doc = parser.parseFromString(svgText, 'image/svg+xml');
+  const doc = parser.parseFromString(sanitized, 'image/svg+xml');
   const svgEl = doc.querySelector('svg');
-  if (!svgEl) {
+  if (!svgEl || doc.querySelector('parsererror')) {
     throw new Error('Invalid SVG document.');
   }
 
@@ -161,16 +260,22 @@ function parseSvgIllustration(
     if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
       vbSize = Math.max(parts[2], parts[3]);
     }
+  } else {
+    const wAttr = parseSvgNumber(svgEl.getAttribute('width'));
+    const hAttr = parseSvgNumber(svgEl.getAttribute('height'));
+    if (wAttr > 0 && hAttr > 0) {
+      vbSize = Math.max(wAttr, hAttr);
+    }
   }
 
   const paths: string[] = [];
-  svgEl.querySelectorAll('path').forEach((p) => {
-    const d = p.getAttribute('d')?.trim();
+  svgEl.querySelectorAll('path, line, rect, circle, ellipse, polygon, polyline').forEach((el) => {
+    const d = shapeElementToPath(el);
     if (d) paths.push(d);
   });
 
   if (paths.length === 0) {
-    throw new Error('SVG contains no <path d="..."> vector strokes for tracing.');
+    throw new Error('SVG contains no vector strokes or shapes for tracing.');
   }
 
   return {
@@ -186,6 +291,10 @@ export async function parseUploadedPuzzleFile(file: File): Promise<{
   item: Omit<VaultItem, 'id' | 'addedAt'>;
   sha256: string;
 }> {
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new Error('Uploaded file exceeds 50 MB limit.');
+  }
+
   const buffer = await file.arrayBuffer();
   const bytes = new Uint8Array(buffer);
   const sha256 = await sha256HexFromBytes(bytes);
@@ -204,6 +313,37 @@ export async function parseUploadedPuzzleFile(file: File): Promise<{
         sha256,
         summary: `${parsed.width}×${parsed.height} crossword · ${parsed.acrossClues.length + parsed.downClues.length} clues · ${parsed.title}`,
         crosswordData: parsed,
+      },
+    };
+  }
+
+  if (RASTER_EXT_RE.test(lower)) {
+    const normalized = await normalizeLineArtRasterFile(file, 1800);
+    const extMatch = lower.match(/\.(png|jpe?g|webp)$/);
+    const rawExt = extMatch ? extMatch[1] : 'png';
+    const fmt = (rawExt === 'jpeg' ? 'jpg' : rawExt) as 'png' | 'jpg' | 'webp';
+    const cleanTitle = file.name.replace(RASTER_EXT_RE, '').replace(/[_-]+/g, ' ').trim() || 'Uploaded Line Art';
+    const ill: PublicDomainIllustrationData = {
+      title: cleanTitle,
+      attribution: `Custom ${fmt.toUpperCase()} Tracing Image`,
+      year: 'Uploaded',
+      viewBoxSize: Math.max(normalized.width, normalized.height),
+      paths: [],
+      imageDataUrl: normalized.dataUrl,
+      imageWidth: normalized.width,
+      imageHeight: normalized.height,
+    };
+    return {
+      sha256,
+      item: {
+        filename: file.name,
+        gameType: 'line-art',
+        source: 'uploaded',
+        packOrTheme: 'Uploaded SVG Plates',
+        format: fmt,
+        sha256,
+        summary: `${fmt.toUpperCase()} tracing plate · ${normalized.width}×${normalized.height}px · ${cleanTitle}`,
+        illustrationData: ill,
       },
     };
   }
@@ -229,17 +369,7 @@ export async function parseUploadedPuzzleFile(file: File): Promise<{
 
   if (lower.endsWith('.json')) {
     const json = JSON.parse(text) as Record<string, unknown>;
-    const gameType = (['crossword', 'word-grid', 'line-art'].includes(
-      String(json.gameType)
-    )
-      ? String(json.gameType)
-      : 'word-grid') as GameType;
-
-    if (
-      gameType === 'crossword' &&
-      Array.isArray(json.solutionGrid) &&
-      Array.isArray(json.acrossClues)
-    ) {
+    if (Array.isArray(json.solutionGrid) && Array.isArray(json.acrossClues)) {
       const cw = json as unknown as CrosswordParsedData;
       return {
         sha256,
@@ -256,50 +386,12 @@ export async function parseUploadedPuzzleFile(file: File): Promise<{
       };
     }
 
-    const words = Array.isArray(json.words)
-      ? json.words.map((w) => String(w).toUpperCase().replace(/[^A-Z]/g, '')).filter((w) => w.length >= 3)
-      : undefined;
-
-    return {
-      sha256,
-      item: {
-        filename: file.name,
-        gameType,
-        source: 'uploaded',
-        packOrTheme: String(json.theme || json.pack || 'Custom Upload'),
-        format: 'json',
-        sha256,
-        summary: words
-          ? `JSON pack · ${words.length} custom words`
-          : `JSON puzzle pack · ${String(json.title || file.name)}`,
-        customWords: words,
-        rawNotes: text.slice(0, 400),
-      },
-    };
+    throw new Error(
+      'JSON puzzle must include solutionGrid and acrossClues for a crossword.'
+    );
   }
 
-  // Plain text (.txt) word list
-  const words = text
-    .split(/[\s,;]+/)
-    .map((w) => w.trim().toUpperCase().replace(/[^A-Z]/g, ''))
-    .filter((w) => w.length >= 3 && w.length <= 12);
-
-  const uniqueWords = Array.from(new Set(words));
-  if (uniqueWords.length === 0) {
-    throw new Error('No valid words or puzzle entries found in text file.');
-  }
-
-  return {
-    sha256,
-    item: {
-      filename: file.name,
-      gameType: 'word-grid',
-      source: 'uploaded',
-      packOrTheme: 'Custom Word List',
-      format: 'txt',
-      sha256,
-      summary: `Custom word list · ${uniqueWords.length} unique words`,
-      customWords: uniqueWords,
-    },
-  };
+  throw new Error(
+    'Unsupported file type. Upload .puz or .json crosswords, or .svg / .png / .jpg / .webp tracing plates.'
+  );
 }

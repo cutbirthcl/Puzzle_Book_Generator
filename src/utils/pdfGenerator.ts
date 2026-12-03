@@ -1,7 +1,7 @@
 import { PDFDocument, PDFFont, PDFImage, PDFPage, rgb, StandardFonts } from 'pdf-lib';
 import {
-  BookletPage,
   CalcudokuPuzzleData,
+  CompiledBookletPage,
   CrosswordPuzzleData,
   KakuroPuzzleData,
   LineArtPuzzleData,
@@ -9,7 +9,6 @@ import {
   PrintSpecs,
   RenderedPuzzleItem,
   SudokuPuzzleData,
-  WordGridPuzzleData,
 } from '../types/booklet';
 import { dataUrlToUint8Array } from './imageProcessor';
 import { BookletCompilation } from './imposition';
@@ -494,104 +493,6 @@ function drawCrossword(
   }
 }
 
-function drawWordGrid(
-  pdfPage: PDFPage,
-  data: WordGridPuzzleData,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  fonts: Fonts,
-  showSolution = false
-) {
-  if (showSolution) {
-    const n = data.gridSize;
-    const cell = Math.min(w, h) / n;
-    const gx = x + (w - cell * n) / 2;
-    const gy = y + (h - cell * n) / 2;
-    for (let r = 0; r < n; r++) {
-      for (let c = 0; c < n; c++) {
-        const ch = data.sampleSolutionGrid[r][c];
-        if (!ch) continue;
-        const cx = gx + c * cell;
-        const cy = gy + cell * n - (r + 1) * cell;
-        pdfPage.drawRectangle({
-          x: cx,
-          y: cy,
-          width: cell,
-          height: cell,
-          borderColor: INK,
-          borderWidth: 0.5,
-        });
-        const fs = Math.max(5.5, cell * 0.52);
-        pdfPage.drawText(ch, {
-          x: cx + cell * 0.28,
-          y: cy + (cell - fs) * 0.35,
-          size: fs,
-          font: fonts.mono,
-          color: ACCENT,
-        });
-      }
-    }
-    return;
-  }
-
-  // Tile rack
-  const cols = 7;
-  const tileSize = Math.min(20, (w - 12) / cols);
-  const rackW = cols * tileSize;
-  const rx = x + (w - rackW) / 2;
-  let ry = y + h - tileSize - 2;
-
-  data.tiles.slice(0, 21).forEach((letter, idx) => {
-    const col = idx % cols;
-    const row = Math.floor(idx / cols);
-    const tx = rx + col * tileSize;
-    const ty = ry - row * (tileSize + 3);
-    pdfPage.drawRectangle({
-      x: tx + 1,
-      y: ty,
-      width: tileSize - 2,
-      height: tileSize - 2,
-      borderColor: INK,
-      borderWidth: 0.7,
-      color: WHITE_BG,
-    });
-    const fs = tileSize * 0.5;
-    const tw = fonts.mono.widthOfTextAtSize(letter, fs);
-    pdfPage.drawText(letter, {
-      x: tx + (tileSize - tw) / 2,
-      y: ty + (tileSize - fs) * 0.35,
-      size: fs,
-      font: fonts.mono,
-      color: INK,
-    });
-  });
-
-  // Blank intersecting workspace grid below
-  const rowsUsed = Math.ceil(Math.min(21, data.tiles.length) / cols);
-  const gridTop = ry - rowsUsed * (tileSize + 3) - 6;
-  const availH = gridTop - y - 4;
-  const n = 8;
-  const cell = Math.min(w / n, availH / n);
-  const gx = x + (w - cell * n) / 2;
-  const gy = gridTop - cell * n;
-  for (let i = 0; i <= n; i++) {
-    pdfPage.drawLine({
-      start: { x: gx + i * cell, y: gy },
-      end: { x: gx + i * cell, y: gy + cell * n },
-      thickness: 0.35,
-      color: INK_FAINT,
-    });
-    pdfPage.drawLine({
-      start: { x: gx, y: gy + i * cell },
-      end: { x: gx + cell * n, y: gy + i * cell },
-      thickness: 0.35,
-      color: INK_FAINT,
-    });
-  }
-}
-
 function drawLineArt(
   pdfPage: PDFPage,
   data: LineArtPuzzleData,
@@ -599,29 +500,52 @@ function drawLineArt(
   y: number,
   w: number,
   h: number,
-  fonts: Fonts
+  fonts: Fonts,
+  embeddedLineArtImages: Map<string, PDFImage>
 ) {
   const captionH = 18;
   const availH = Math.max(24, h - captionH);
-  const box = Math.min(w, availH);
-  const ox = x + (w - box) / 2;
-  const topY = y + h - (availH - box) / 2;
-  const scale = box / (data.viewBoxSize || 100);
-  const thickness = data.lineWeight === 'Medium' ? 0.9 : 0.5;
-  // Light tracing ink tone so pens trace cleanly over the guide
-  const traceColor = rgb(0.68, 0.66, 0.62);
-  const dash = data.tracingLineStyle === 'faint-dashed' ? [2.2, 2.0] : undefined;
 
-  for (const pathStr of data.paths) {
-    pdfPage.drawSvgPath(pathStr, {
-      x: ox,
-      y: topY,
-      scale,
-      borderColor: traceColor,
-      borderWidth: thickness,
-      borderOpacity: 0.72,
-      borderDashArray: dash,
+  const rasterImg = data.imageDataUrl
+    ? embeddedLineArtImages.get(data.imageDataUrl)
+    : undefined;
+
+  if (rasterImg) {
+    const scale = Math.min(w / Math.max(1, rasterImg.width), availH / Math.max(1, rasterImg.height));
+    const drawW = rasterImg.width * scale;
+    const drawH = rasterImg.height * scale;
+    const dx = x + (w - drawW) / 2;
+    const dy = y + captionH + (availH - drawH) / 2;
+    const opacity = data.lineWeight === 'Medium' ? 0.54 : 0.38;
+
+    pdfPage.drawImage(rasterImg, {
+      x: dx,
+      y: dy,
+      width: drawW,
+      height: drawH,
+      opacity,
     });
+  } else {
+    const box = Math.min(w, availH);
+    const ox = x + (w - box) / 2;
+    const topY = y + h - (availH - box) / 2;
+    const scale = box / (data.viewBoxSize || 100);
+    const thickness = data.lineWeight === 'Medium' ? 0.9 : 0.5;
+    // Light tracing ink tone so pens trace cleanly over the guide
+    const traceColor = rgb(0.68, 0.66, 0.62);
+    const dash = data.tracingLineStyle === 'faint-dashed' ? [2.2, 2.0] : undefined;
+
+    for (const pathStr of data.paths) {
+      pdfPage.drawSvgPath(pathStr, {
+        x: ox,
+        y: topY,
+        scale,
+        borderColor: traceColor,
+        borderWidth: thickness,
+        borderOpacity: 0.72,
+        borderDashArray: dash,
+      });
+    }
   }
 
   pdfPage.drawText(data.title.slice(0, 40), {
@@ -648,7 +572,8 @@ function drawRenderedPuzzle(
   w: number,
   h: number,
   fonts: Fonts,
-  showSolution = false
+  showSolution = false,
+  embeddedLineArtImages: Map<string, PDFImage> = new Map()
 ) {
   switch (puzzle.kind) {
     case 'sudoku': {
@@ -669,18 +594,15 @@ function drawRenderedPuzzle(
     case 'crossword':
       drawCrossword(pdfPage, puzzle, x, y, w, h, fonts, showSolution);
       break;
-    case 'word-grid':
-      drawWordGrid(pdfPage, puzzle, x, y, w, h, fonts, showSolution);
-      break;
     case 'line-art':
-      drawLineArt(pdfPage, puzzle, x, y, w, h, fonts);
+      drawLineArt(pdfPage, puzzle, x, y, w, h, fonts, embeddedLineArtImages);
       break;
   }
 }
 
 function drawBookletPage(
   pdfPage: PDFPage,
-  page: BookletPage,
+  page: CompiledBookletPage,
   x: number,
   y: number,
   w: number,
@@ -688,9 +610,14 @@ function drawBookletPage(
   specs: PrintSpecs,
   compilation: BookletCompilation,
   fonts: Fonts,
-  embeddedCoverImage?: PDFImage
+  embeddedCoverImage?: PDFImage,
+  embeddedLineArtImages: Map<string, PDFImage> = new Map()
 ) {
-  drawPaperBackground(pdfPage, x, y, w, h, specs.paperStyle);
+  const effectivePaperStyle =
+    page.kind === 'note-page'
+      ? (page.paperStyle ?? specs.paperStyle)
+      : specs.paperStyle;
+  drawPaperBackground(pdfPage, x, y, w, h, effectivePaperStyle);
 
   const margin = Math.max(10, Math.min(specs.marginIn * PT_PER_IN, w * 0.14));
   const ix = x + margin;
@@ -879,6 +806,11 @@ function drawBookletPage(
   const bodyW = iw;
   const bodyH = ih - 28;
 
+  if (page.kind === 'note-page') {
+    // Paper ruling is drawn across the panel via drawPaperBackground above.
+    return;
+  }
+
   if (page.kind === 'dot-grid-filler') {
     // Draw subtle dot grid notes frame
     const step = 13;
@@ -921,7 +853,8 @@ function drawBookletPage(
         slotW,
         slotH - 12,
         fonts,
-        true
+        true,
+        embeddedLineArtImages
       );
     });
     return;
@@ -930,7 +863,17 @@ function drawBookletPage(
   if (page.kind === 'puzzle' && page.puzzles && page.puzzles.length > 0) {
     const items = page.puzzles;
     if (items.length === 1) {
-      drawRenderedPuzzle(pdfPage, items[0], bodyX, bodyY, bodyW, bodyH, fonts, false);
+      drawRenderedPuzzle(
+        pdfPage,
+        items[0],
+        bodyX,
+        bodyY,
+        bodyW,
+        bodyH,
+        fonts,
+        false,
+        embeddedLineArtImages
+      );
     } else {
       const gap = 10;
       const slotH = (bodyH - gap) / 2;
@@ -942,9 +885,20 @@ function drawBookletPage(
         bodyW,
         slotH,
         fonts,
-        false
+        false,
+        embeddedLineArtImages
       );
-      drawRenderedPuzzle(pdfPage, items[1], bodyX, bodyY, bodyW, slotH, fonts, false);
+      drawRenderedPuzzle(
+        pdfPage,
+        items[1],
+        bodyX,
+        bodyY,
+        bodyW,
+        slotH,
+        fonts,
+        false,
+        embeddedLineArtImages
+      );
     }
   }
 }
@@ -969,6 +923,27 @@ export async function generateImposedPdfBytes(
   if (specs.coverImage?.dataUrl) {
     const pngBytes = dataUrlToUint8Array(specs.coverImage.dataUrl);
     embeddedCoverImage = await pdfDoc.embedPng(pngBytes);
+  }
+
+  const embeddedLineArtImages = new Map<string, PDFImage>();
+  for (const page of compilation.pages) {
+    if (page.puzzles) {
+      for (const puzzle of page.puzzles) {
+        if (
+          puzzle.kind === 'line-art' &&
+          puzzle.imageDataUrl &&
+          !embeddedLineArtImages.has(puzzle.imageDataUrl)
+        ) {
+          try {
+            const pngBytes = dataUrlToUint8Array(puzzle.imageDataUrl);
+            const embedded = await pdfDoc.embedPng(pngBytes);
+            embeddedLineArtImages.set(puzzle.imageDataUrl, embedded);
+          } catch {
+            // Skip malformed image payload cleanly
+          }
+        }
+      }
+    }
   }
 
   const rawPanelW = specs.widthIn * PT_PER_IN;
@@ -1010,8 +985,8 @@ export async function generateImposedPdfBytes(
 
         // Top spread
         const topSpread = side.spreads[0];
-        drawBookletPage(pdfPage, topSpread.leftPage, startX, topY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
-        drawBookletPage(pdfPage, topSpread.rightPage, startX + panelW, topY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
+        drawBookletPage(pdfPage, topSpread.leftPage, startX, topY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage, embeddedLineArtImages);
+        drawBookletPage(pdfPage, topSpread.rightPage, startX + panelW, topY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage, embeddedLineArtImages);
 
         if (specs.cropMarks) {
           drawCropMarks(pdfPage, startX, topY, spreadW, panelH, 3.5, 9, 2.5, 8, 1.5, 3.5);
@@ -1023,8 +998,8 @@ export async function generateImposedPdfBytes(
         // Bottom spread
         if (side.spreads[1]) {
           const botSpread = side.spreads[1];
-          drawBookletPage(pdfPage, botSpread.leftPage, startX, botY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
-          drawBookletPage(pdfPage, botSpread.rightPage, startX + panelW, botY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
+          drawBookletPage(pdfPage, botSpread.leftPage, startX, botY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage, embeddedLineArtImages);
+          drawBookletPage(pdfPage, botSpread.rightPage, startX + panelW, botY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage, embeddedLineArtImages);
           if (specs.cropMarks) {
             drawCropMarks(pdfPage, startX, botY, spreadW, panelH, 3.5, 9, 1.5, 3.5, 2.5, 8);
           }
@@ -1045,8 +1020,8 @@ export async function generateImposedPdfBytes(
         const startX = Math.max(14, (LETTER_W - spreadW) / 2);
         const startY = Math.max(14, (LETTER_H - panelH) / 2);
 
-        drawBookletPage(pdfPage, spread.leftPage, startX, startY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
-        drawBookletPage(pdfPage, spread.rightPage, startX + panelW, startY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage);
+        drawBookletPage(pdfPage, spread.leftPage, startX, startY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage, embeddedLineArtImages);
+        drawBookletPage(pdfPage, spread.rightPage, startX + panelW, startY, panelW, panelH, specs, compilation, fonts, embeddedCoverImage, embeddedLineArtImages);
 
         if (specs.cropMarks) {
           drawCropMarks(pdfPage, startX, startY, spreadW, panelH, 4, 11);
